@@ -41,5 +41,5 @@ uses [Semantic Versioning](https://semver.org/).
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
 [Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.0.1...HEAD
-[1.0.1]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.0.0...v1.0.1
-[1.0.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.0.0
+[1.0.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.0.1
+[1.0.0]: https://github.com/Grayson-Dyer/desktop-savestate/commit/8b94cf0

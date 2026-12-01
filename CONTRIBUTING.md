@@ -56,7 +56,9 @@ script.
    `kwin/metadata.json` and the `.TH` line of `man/savestate.1`.
 2. Move `[Unreleased]` entries in `CHANGELOG.md` under the new version and date.
 3. Regenerate `.SRCINFO`: `makepkg --printsrcinfo > .SRCINFO`.
-4. Commit, then tag and push: `git tag v1.2.3 && git push origin main v1.2.3`.
+4. Commit and push, then publish the release: either push a tag
+   (`git tag v1.2.3 && git push origin v1.2.3`) or, on GitHub, go to
+   **Releases → Draft a new release**, type the new tag `v1.2.3`, target `main`, and publish.
 
-The release workflow builds the package and publishes the GitHub release, with the notes
-taken from the changelog.
+Either way the release workflow builds the package and attaches it to the release with
+checksums; if the release notes were left empty, they're filled in from the changelog.

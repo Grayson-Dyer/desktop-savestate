@@ -1,11 +1,20 @@
 name: Release
 
+# Runs when a version tag is pushed, or when a release is published on GitHub
+# (Releases > Draft a new release > tag vX.Y.Z > Publish). Either way it builds the
+# package and attaches it, with checksums and notes from CHANGELOG.md.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -52,7 +61,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" ./*.pkg.tar.zst SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Desktop Save States $GITHUB_REF_NAME" \
-            --notes-file notes.md
+          tag="$GITHUB_REF_NAME"; repo="$GITHUB_REPOSITORY"
+          if gh release view "$tag" --repo "$repo" > /dev/null 2>&1; then
+            # Release was published on the website: attach the package, and fill in
+            # the title/notes only if they were left empty.
+            gh release upload "$tag" ./*.pkg.tar.zst SHA256SUMS --clobber --repo "$repo"
+            if [ -z "$(gh release view "$tag" --repo "$repo" --json body -q .body)" ]; then
+              gh release edit "$tag" --repo "$repo" --notes-file notes.md \
+                --title "Desktop Save States $tag"
+            fi
+          else
+            gh release create "$tag" ./*.pkg.tar.zst SHA256SUMS --repo "$repo" \
+              --title "Desktop Save States $tag" --notes-file notes.md
+          fi
