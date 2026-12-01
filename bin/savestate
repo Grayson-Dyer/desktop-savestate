@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.0.0
+VERSION=1.0.1
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"

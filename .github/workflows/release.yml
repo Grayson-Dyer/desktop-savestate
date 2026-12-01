@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel python github-cli
+
+      - name: Check the tag matches PKGBUILD
+        run: |
+          v=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::PKGBUILD pkgver is $v but the tag is $GITHUB_REF_NAME"; exit 1
+          fi
+
+      - name: Build package
+        run: |
+          useradd -m builder
+          chown -R builder .
+          su builder -c "makepkg --nodeps --noconfirm"
+          sha256sum ./*.pkg.tar.zst > SHA256SUMS
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
+          cat >> notes.md <<NOTES
+
+          ## Install
+
+          \`\`\`sh
+          sudo pacman -U https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/desktop-savestate-${v}-1-any.pkg.tar.zst
+          \`\`\`
+
+          Upgrading from the old \`install-desktop-savestate.sh\` script? Run \`/usr/bin/savestate migrate\` once afterwards.
+          Full manual: \`man savestate\`.
+          NOTES
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ./*.pkg.tar.zst SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Desktop Save States $GITHUB_REF_NAME" \
+            --notes-file notes.md

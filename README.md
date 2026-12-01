@@ -1,18 +1,89 @@
-# Desktop Save States
+<p align="center">
+  <img src="assets/logo.svg" width="128" height="128" alt="Desktop Save States logo">
+</p>
 
-Turn every KDE Plasma virtual desktop into a **save slot**. Switch away from a desktop and
-its apps pause: no CPU, no GPU work, frozen exactly where they were (mid-video, mid-game,
-cursor in place). Switch back and they continue from that exact moment, instantly. Apps
-that stay paused for a while also have their memory moved into compressed swap, so they
-stop using your RAM.
+<h1 align="center">Desktop Save States</h1>
 
-Everything runs natively. There's no virtual machine and no performance cost for the apps
-you're using. Pausing uses the Linux cgroup v2 freezer (the same thing as
-`systemctl --user freeze`); nothing is ever killed or restarted.
+<p align="center">
+  <b>Save states for your KDE Plasma virtual desktops.</b><br>
+  Switch away and everything on that desktop pauses. Switch back and it continues from the exact moment it stopped.
+</p>
 
-Built for **KDE Plasma 6 on Wayland** with systemd (developed on CachyOS).
+<p align="center">
+  <a href="https://github.com/Grayson-Dyer/desktop-savestate/actions/workflows/ci.yml"><img src="https://github.com/Grayson-Dyer/desktop-savestate/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Grayson-Dyer/desktop-savestate/releases/latest"><img src="https://img.shields.io/github/v/release/Grayson-Dyer/desktop-savestate?sort=semver&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Grayson-Dyer/desktop-savestate" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/KDE_Plasma-6-1d99f3?logo=kde&logoColor=white" alt="KDE Plasma 6">
+  <img src="https://img.shields.io/badge/session-Wayland-ffbc00?logo=wayland&logoColor=white" alt="Wayland">
+  <img src="https://img.shields.io/badge/package-Arch_Linux-1793d1?logo=archlinux&logoColor=white" alt="Arch Linux package">
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="docs/how-it-works.md">How it works</a> ·
+  <a href="docs/faq.md">FAQ</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+---
+
+Desktop Save States turns every virtual desktop into a **save slot**. Apps on desktops
+you aren't using are paused: no CPU, no GPU work, frozen mid-video, mid-game, mid-sentence.
+Come back and they carry on instantly, exactly where they were. Apps that stay paused for a
+while have their memory compressed into swap, so they stop taking up RAM.
+
+It runs natively, with no virtual machine and no performance cost for the apps you're
+using, and it never kills or restarts anything.
+
+## Features
+
+- **Instant pause and resume:** uses the Linux kernel's cgroup freezer. Nothing is saved or
+  copied, so switching is instant both ways.
+- **Frees resources:** paused apps use zero CPU, and their memory moves to compressed swap
+  after two minutes (configurable).
+- **Smart about what to pause:** never touches apps with a window on your current desktop,
+  pinned windows, background services, or any part of the desktop itself.
+- **Meta+K:** keep the app you're looking at running on other desktops, for calls,
+  downloads, servers and online games.
+- **Never-freeze list:** Discord, Steam, Spotify, OBS and your terminal stay live by default.
+- **One browser per desktop:** `savestate floorp-setup` gives each desktop its own Floorp,
+  so each one pauses on its own.
+- **Handles single-copy apps:** launching an app whose running copy is paused elsewhere
+  wakes it, so the new window opens where you are.
+- **Explains itself:** `savestate why` tells you, app by app, why something is or isn't
+  paused.
+- **Safe by design:** everything is unfrozen whenever the service stops, updates or is
+  removed. `savestate thaw-all` is the emergency button.
+- **A real package:** pacman-managed, starts at every login, with a man page, fish and bash
+  completions, and clean uninstall.
+
+## How it works
+
+<p align="center">
+  <img src="assets/lifecycle.svg" alt="Life of a frozen app: running, frozen after 2 seconds away, memory compressed into swap after 2 minutes, written to disk only when you hibernate; switching back resumes instantly" width="860">
+</p>
+
+Freezing doesn't save anything anywhere. The kernel simply stops scheduling the app, and its
+memory, GPU memory, files and connections stay exactly where they were. Read the full
+explanation in **[How freezing works](docs/how-it-works.md)**, including what happens to
+games, servers, GPU and AI workloads, and hibernation.
 
 ## Install
+
+**Requirements:** Arch Linux or an Arch-based distro (CachyOS, EndeavourOS, Manjaro…), KDE
+Plasma 6 on Wayland, systemd with cgroup v2 (the default).
+
+### From a release (prebuilt package)
+
+Download the latest `.pkg.tar.zst` from
+[Releases](https://github.com/Grayson-Dyer/desktop-savestate/releases/latest), then:
+
+```sh
+sudo pacman -U desktop-savestate-*.pkg.tar.zst
+```
+
+### From source
 
 ```sh
 git clone https://github.com/Grayson-Dyer/desktop-savestate
@@ -20,88 +91,81 @@ cd desktop-savestate
 makepkg -si          # or: paru -Bi .
 ```
 
-It starts by itself right away and at every login. Check with `savestate start`.
+That's it. It starts right away and at every login after that; `savestate start` confirms
+it's running.
 
-**Coming from the old `install-desktop-savestate.sh` version?** Run this once after
-installing (the full path matters, because the old copy in `~/.local/bin` would run
-otherwise):
+> **Upgrading from the old `install-desktop-savestate.sh` script?** Run
+> `/usr/bin/savestate migrate` once after installing. It removes the old copy (keeping your
+> settings and Floorp copies) and switches to the package.
 
-```sh
-/usr/bin/savestate migrate
-```
-
-**Update:** `git pull`, then `makepkg -si` again.
-**Remove:** `sudo pacman -Rns desktop-savestate`. Everything is unfrozen first; your Floorp
-icon and links keep working.
-
-## Documentation
+### Update and uninstall
 
 ```sh
-man savestate        # the full manual
-savestate help       # short command list
-pacman -Qi desktop-savestate
+git pull && makepkg -si                    # update (from source)
+sudo pacman -Rns desktop-savestate         # uninstall
 ```
 
-## Commands
+Uninstalling unfreezes everything first. Your settings stay in
+`~/.config/desktop-savestate/`, and your Floorp icon and links keep working.
+
+## Usage
+
+Just use your virtual desktops (Ctrl+F1–F4, or Meta+Ctrl+arrows). Everything else is
+optional.
 
 | Command | What it does |
 |---|---|
-| `savestate` | What's frozen, and how much memory it uses |
-| `savestate why` | Why each app is (or isn't) frozen right now |
-| `savestate pause` / `resume` | Turn freezing off / back on |
+| `savestate` | Show what's paused and how much memory it uses |
+| `savestate why` | Explain why each app is or isn't paused |
+| `savestate pause` / `resume` | Turn pausing off for a while / back on |
 | `savestate thaw-all` | Emergency: unfreeze everything now |
 | `savestate exclude` | Edit the never-freeze list |
-| `savestate settings` | Freeze delay and swap timing |
+| `savestate settings` | Change the freeze delay and swap timer |
 | `savestate log` | Watch it work, live |
 | `savestate start` | Start it now and check it's running |
-| `savestate floorp-setup` / `floorp-undo` | One Floorp copy per desktop / back to one |
-| `savestate migrate` | Switch from the old script install |
-| **Meta+K** | Keep the focused app running on other desktops (toggle) |
+| `savestate floorp-setup` / `floorp-undo` | One Floorp per desktop / back to one |
+| <kbd>Meta</kbd>+<kbd>K</kbd> | Keep the focused app running on other desktops (toggle) |
 
-## What gets frozen
+Full manual: `man savestate`.
 
-An app is frozen only when **all** of these are true:
+## What gets paused
+
+An app is paused only when **all** of these are true:
 
 1. It has at least one window.
-2. None of its windows (menus and popups included) is on your current desktop or pinned to all desktops.
+2. None of its windows (menus and popups included) is on your current desktop or pinned to
+   all desktops.
 3. It isn't on your never-freeze list and you haven't pressed Meta+K on it.
-4. It isn't part of the desktop itself (Plasma, KWin, Xwayland, audio and portals are always protected).
-5. You've been away from its desktop longer than 2 seconds.
+4. It isn't part of the desktop itself (Plasma, KWin, Xwayland, audio and portals are
+   always protected).
+5. You've been away from its desktop for more than 2 seconds.
 
-Everything else keeps running. Background programs with no window are never frozen.
+## Good to know
 
-## Things to know
+- **Online games and calls** go silent while paused: a few seconds looks like lag, longer
+  usually disconnects. Use Meta+K, or `savestate pause` for a gaming session.
+- **Steam games** aren't paused by default (Steam is on the never-freeze list); a launch
+  option opts single-player games in. See the [FAQ](docs/faq.md#why-dont-my-steam-games-freeze).
+- **Servers and scripts** belong to the terminal that started them; run them as a user
+  service to keep them always on.
+- **GPU work** (AI image generation, rendering) pauses between steps and resumes with an
+  identical result. GPU memory stays reserved while paused.
+- **Reboots** end paused apps like any running program; hibernate to keep everything.
 
-- **Per app, not per window.** A program and everything it started count as one. A
-  script started in a terminal belongs to that terminal; Minecraft belongs to its launcher.
-- **Browsers on several desktops:** one Floorp normally runs every Floorp window, so it
-  can't be paused on just one desktop. `savestate floorp-setup` gives each desktop its own
-  copy (Desktop 1 keeps your original; the others get exact copies).
-- **Never frozen by default:** Vesktop/Discord (calls never drop), Steam (and the games
-  it starts), Spotify, OBS, Konsole, Dolphin. Edit with `savestate exclude`.
-- **Online games and servers** go silent while frozen; short trips lag, long ones
-  usually disconnect you. Use Meta+K or `savestate pause` when that matters.
-- **Wayland** pauses many games on hidden desktops by itself (they wait for a frame
-  that's never drawn), independently of this tool.
-- **Reboots:** frozen apps live in memory. Use `systemctl hibernate` to keep everything
-  across a power-off.
+More in the [FAQ](docs/faq.md).
 
-See `man savestate` for details, game launch options, running servers so they never
-freeze, settings, files and troubleshooting.
+## Documentation
 
-## How it works
+- `man savestate`: the complete manual
+- [How freezing works](docs/how-it-works.md): what happens to RAM, VRAM, swap, disk and the network
+- [FAQ](docs/faq.md): games, calls, servers, AI tools, browsers
+- `pacman -Qi desktop-savestate`: package info; docs are installed to `/usr/share/doc/desktop-savestate/`
 
-- `kwin/`: a KWin script reports every window, its desktop and its type to the service,
-  and registers the Meta+K shortcut.
-- `lib/desktop-savestate-daemon`: a systemd user service (D-Bus `local.savestate`)
-  that maps windows to their app's systemd scope under `app.slice`, freezes and thaws via
-  `cgroup.freeze`, moves long-frozen memory to swap via `memory.reclaim`, and wakes a
-  frozen app briefly when you launch it again.
-- `bin/savestate`: the command-line tool. `bin/savestate-floorp` is the per-desktop
-  Floorp launcher.
+## Contributing
 
-Run the tests with `make test`.
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). When
+reporting a problem, please include the output of `savestate why`.
 
 ## License
 
-MIT
+[MIT](LICENSE) © 2026 Grayson Dyer

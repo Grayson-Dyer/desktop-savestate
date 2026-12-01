@@ -1,0 +1,180 @@
+# How freezing works
+
+This page explains what actually happens to a program when Desktop Save States freezes
+it: where its data lives, what it notices, and what that means for games, servers,
+GPU work and long-running jobs.
+
+- [The short version](#the-short-version)
+- [What "frozen" means](#what-frozen-means)
+- [Where a frozen program's data lives](#where-a-frozen-programs-data-lives)
+- [Coming back](#coming-back)
+- [What a frozen program notices](#what-a-frozen-program-notices)
+- [Programs made of several parts](#programs-made-of-several-parts)
+- [GPU work: AI tools, rendering, encoding](#gpu-work-ai-tools-rendering-encoding)
+- [Long jobs: downloads, builds, renders](#long-jobs-downloads-builds-renders)
+- [Sleep, hibernate and reboots](#sleep-hibernate-and-reboots)
+- [Is my data safe?](#is-my-data-safe)
+- [Under the hood](#under-the-hood)
+
+## The short version
+
+Nothing is saved or copied when a program freezes. The Linux kernel simply stops giving
+it turns on the CPU, and everything the program had (its memory, open files, network
+connections, GPU memory) stays exactly where it already was. That is why freezing and
+unfreezing are instant and why the program carries on as if nothing happened.
+
+<p align="center">
+  <img src="../assets/lifecycle.svg" alt="Life of a frozen app: running, frozen, compressed into swap after 2 minutes, and written to disk only if you hibernate" width="860">
+</p>
+
+## What "frozen" means
+
+A running program is, at any moment, a set of things that already exist on your machine:
+
+- its **memory** in RAM: variables, loaded documents, game worlds, AI models;
+- for graphics and compute programs, its **GPU memory** (VRAM): textures, models,
+  half-finished images;
+- the exact point each of its threads has reached in its code;
+- its **open files** and **network connections**.
+
+Freezing uses the kernel's *cgroup freezer*: every thread of the program is stopped at
+the next safe point and simply isn't scheduled again until it is thawed. Nothing is
+written anywhere and nothing is converted into a special format. It is the same idea as
+pausing a video: the frame stays on screen because nothing moved it.
+
+A frozen program uses **no CPU** and sends **no new work to the GPU**.
+
+## Where a frozen program's data lives
+
+| | Running | Frozen | Frozen for 2+ minutes | Hibernated |
+|---|---|---|---|---|
+| **CPU** | in use | none | none | machine off |
+| **Normal memory** | RAM | RAM, untouched | moved to swap: compressed RAM (zram) first, disk swap only if that fills | written to disk |
+| **Files it had read** (cache) | kept in RAM | kept in RAM | dropped; read again from disk when needed | gone |
+| **GPU memory (VRAM)** | VRAM | VRAM, **still reserved** | VRAM, **still reserved** | saved to disk by the GPU driver (if configured) |
+| **Network connections** | open | open but silent | open but silent; the other side may give up | usually broken |
+| **Survives a reboot?** | no | no | no | **yes** |
+
+A few things worth knowing:
+
+- **zram is compressed memory, not disk.** On systems like CachyOS, swap is first a
+  compressed area in RAM, typically 2 to 3 times smaller than the original. Only when that
+  is full does anything go to a disk swap partition. So "moved to swap" usually means
+  "squeezed, still in RAM".
+- **GPU memory is never moved.** A frozen game or AI tool keeps every byte of VRAM it had.
+  Other GPU programs have to fit in what's left.
+- The 2-minute timer is the `SAVESTATE_RECLAIM_AFTER` setting (`savestate settings`).
+  Set it to `0` to keep frozen programs fully in RAM.
+
+## Coming back
+
+Unfreezing is instant: the threads are scheduled again and continue from the exact
+instruction where they stopped.
+
+If the program's memory had been moved to swap, it comes back **on demand**: each piece
+is decompressed the moment the program touches it. You may see a short hitch, typically
+under a second, sometimes a little longer for programs with many gigabytes in swap.
+
+## What a frozen program notices
+
+From the inside, nothing, except that the clock jumped forward. Everything that depends
+on the **outside world** sees the gap:
+
+- **Online games, voice calls, chat apps, remote sessions:** the other side hears nothing
+  while the program is frozen. Short gaps (a few seconds) usually just look like a lag
+  spike; long ones usually end in a disconnect or "timed out" (many servers give up after
+  15 to 30 seconds). The program does not crash; it reacts as if your internet dropped.
+- **Timers and schedules** fire late, all at once when it resumes.
+- **Games** see one very long frame; most handle this fine, some skip ahead a little.
+- **Audio** stops and resumes cleanly.
+- **Single-copy apps** (browsers, editors, settings): asking a frozen copy to open a new
+  window would normally wait until you visit its desktop. Desktop Save States wakes it
+  for a few seconds instead, so the window opens where you are.
+
+## Programs made of several parts
+
+Freezing works per **app**: a program and everything it started count as one. That
+matters for programs built from a background part and a window:
+
+- **A server started from a terminal** (game servers, local web UIs, dev servers,
+  notebooks) belongs to that terminal. If the terminal freezes, the server freezes with
+  it. Start it from Konsole (never frozen), press **Meta+K** on the terminal, or run it
+  as a background service with no window (see below).
+- **A game started by a launcher** (Minecraft from ATLauncher, games from Lutris or
+  Heroic) belongs to the launcher. They freeze and resume together.
+- **Steam** is on the never-freeze list, so games it starts keep running unless you give
+  a game its own group with the launch option in `man savestate`.
+- **A browser tab showing a local tool** (an AI web UI, a dashboard) can freeze while the
+  tool itself keeps running elsewhere. The work continues; the page catches up, or
+  reconnects, when you come back.
+
+To run something that must **never** freeze, give it no window and run it as a user
+service:
+
+```sh
+systemd-run --user --unit=myserver --working-directory="$HOME/myserver" ./start.sh
+systemctl --user stop myserver          # stop it
+journalctl --user -u myserver -f        # watch its output
+```
+
+## GPU work: AI tools, rendering, encoding
+
+Image generators (Stable Diffusion, ComfyUI, Forge), local language models, Blender
+renders, video encoders and machine-learning jobs all behave the same way when frozen:
+
+- The GPU finishes the small piece of work it was already given (a fraction of a second),
+  then receives nothing new. The job pauses **between** operations.
+- When thawed, it continues with the next operation. The result is **exactly** the same as
+  if it had never paused.
+- The GPU's **processing power is freed** while frozen, but its **memory is not**: models
+  and intermediate results stay in VRAM. A game started meanwhile on another desktop has to
+  fit in what's left and may stutter or refuse to start.
+- The job's normal RAM is compressed into swap after 2 minutes, so a tool that keeps models
+  in RAM may take a second or two to warm back up.
+
+If you want a GPU job to keep going while you do something else, press **Meta+K** on its
+window, or run it from a never-freeze app or as a background service.
+
+## Long jobs: downloads, builds, renders
+
+A frozen program makes no progress, so a download in a frozen browser, a build in a frozen
+terminal or a render in a frozen app pauses too, and continues exactly where it stopped when
+you come back. Downloads may need to reconnect if the server gave up in the meantime (most
+resume automatically). Press **Meta+K** first if you want the job to keep running.
+
+## Sleep, hibernate and reboots
+
+- **Sleep** (suspend to RAM) keeps everything in RAM, frozen apps included; the machine just
+  stops. Frozen apps are unaffected.
+- **Hibernate** writes all of RAM, compressed swap included, to the disk swap partition and
+  powers off. At the next boot everything comes back exactly, every desktop and every frozen
+  app. It's the only way frozen apps survive a power-off. NVIDIA systems need the driver's
+  video-memory preservation enabled (CachyOS enables it).
+- **Reboot or shut down** ends frozen apps like any other running program.
+- Programs that use the GPU for computing (CUDA and similar) often do not survive sleep or
+  hibernation cleanly and may crash on wake. Let GPU jobs finish, or close them, before
+  sleeping or hibernating.
+
+## Is my data safe?
+
+Yes. Freezing never kills or restarts anything, and whenever the background service stops
+(logout, update, removal, crash) everything it froze is unfrozen. Parts of the desktop are
+never frozen.
+
+The one thing freezing does not do is **save to disk**: a frozen program's unsaved work
+exists only in memory, just like when it's running. A crash, power cut or reboot loses it
+the same way. Save important work as usual, or hibernate.
+
+## Under the hood
+
+- Each app KDE starts runs in its own systemd scope (a cgroup) under `app.slice`.
+- The KWin script reports every window, its desktop and its type over D-Bus.
+- The service maps each window to its app's scope and writes `1` or `0` to that scope's
+  `cgroup.freeze` file (cgroup v2 freezer).
+- Memory is moved to swap by writing to the scope's `memory.reclaim` file, in small steps at
+  low priority, and the move stops immediately if you switch back.
+- App launches are watched through systemd's `UnitNew` signal to wake a frozen copy of the
+  same app.
+
+See [`man savestate`](../man/savestate.1) for every command and setting, and the
+[FAQ](faq.md) for specific situations.

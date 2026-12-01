@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install linters
+        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck mandoc
+
+      - name: Daemon tests
+        run: python3 tests/test_daemon.py
+
+      - name: KWin script simulation
+        run: node tests/sim_kwin.js
+
+      - name: Python syntax
+        run: python3 -m py_compile lib/desktop-savestate-daemon lib/savestate-floorp-setup
+
+      - name: ShellCheck
+        run: |
+          shellcheck bin/savestate bin/savestate-floorp completions/savestate.bash
+          shellcheck -s bash -e SC2034 desktop-savestate.install
+
+      - name: Man page lint
+        run: mandoc -Tlint -Wwarning man/savestate.1
+
+  package:
+    name: Build Arch package
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel python
+
+      - name: Build package
+        run: |
+          useradd -m builder
+          chown -R builder .
+          su builder -c "makepkg --nodeps --noconfirm"
+
+      - name: Check .SRCINFO is up to date
+        run: |
+          su builder -c "makepkg --printsrcinfo" > /tmp/SRCINFO
+          diff -u .SRCINFO /tmp/SRCINFO || echo "::warning::.SRCINFO is out of date: run makepkg --printsrcinfo > .SRCINFO"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-savestate-package
+          path: "*.pkg.tar.zst"

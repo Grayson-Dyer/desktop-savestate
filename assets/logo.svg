@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Desktop Save States logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#16243f"/>
+      <stop offset="1" stop-color="#0b1222"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5fd3ff"/>
+      <stop offset="1" stop-color="#2f6bff"/>
+    </linearGradient>
+    <linearGradient id="frost" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <!-- desktops behind: paused save slots -->
+  <rect x="80" y="44" width="128" height="88" rx="14" fill="none" stroke="#5fd3ff" stroke-opacity="0.35" stroke-width="6"/>
+  <rect x="64" y="64" width="128" height="88" rx="14" fill="#1b2f55" stroke="#5fd3ff" stroke-opacity="0.6" stroke-width="6"/>
+  <!-- current desktop -->
+  <rect x="44" y="86" width="136" height="94" rx="16" fill="url(#front)"/>
+  <rect x="44" y="86" width="136" height="94" rx="16" fill="url(#frost)"/>
+  <rect x="94" y="110" width="13" height="46" rx="5" fill="#ffffff"/>
+  <rect x="117" y="110" width="13" height="46" rx="5" fill="#ffffff"/>
+  <!-- stand -->
+  <rect x="100" y="186" width="24" height="12" rx="3" fill="#5fd3ff" fill-opacity="0.8"/>
+  <rect x="80" y="198" width="64" height="9" rx="4.5" fill="#5fd3ff" fill-opacity="0.8"/>
+  <!-- frost sparkle -->
+  <g transform="translate(196 176)" stroke="#bfefff" stroke-width="5" stroke-linecap="round">
+    <line x1="0" y1="-20" x2="0" y2="20"/>
+    <line x1="-17.3" y1="-10" x2="17.3" y2="10"/>
+    <line x1="-17.3" y1="10" x2="17.3" y2="-10"/>
+  </g>
+  <circle cx="196" cy="176" r="5" fill="#ffffff"/>
+</svg>

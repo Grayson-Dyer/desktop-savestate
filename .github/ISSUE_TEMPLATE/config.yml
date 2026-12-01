@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Read the FAQ
+    url: https://github.com/Grayson-Dyer/desktop-savestate/blob/main/docs/faq.md
+    about: Games, calls, servers, AI tools and browsers, answered.
+  - name: How freezing works
+    url: https://github.com/Grayson-Dyer/desktop-savestate/blob/main/docs/how-it-works.md
+    about: What happens to RAM, VRAM, swap and the network while an app is frozen.

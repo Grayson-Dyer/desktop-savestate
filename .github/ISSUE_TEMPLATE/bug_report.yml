@@ -1,0 +1,48 @@
+name: Bug report
+description: Something froze when it shouldn't have, didn't freeze, or misbehaved
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! If something is stuck right now, `savestate thaw-all` unfreezes everything.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+      placeholder: "I switched from Desktop 2 to Desktop 1 and…"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Output of `savestate why`
+      description: Run it on the desktop where the problem shows up.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Recent log
+      description: The last 20 to 40 lines of `savestate log` (press Ctrl+C to stop it).
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `savestate version; plasmashell --version; uname -r`
+      placeholder: "desktop-savestate 1.0.1 / plasmashell 6.8.3 / 7.3.5-2-cachyos"
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution
+      placeholder: CachyOS
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Apps involved, number of monitors, GPU, etc.

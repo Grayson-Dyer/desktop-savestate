@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.0.0" "User Commands"
+.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.0.1" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -189,17 +189,59 @@ systemctl \-\-user stop minecraft          # stop it
 journalctl \-\-user \-u minecraft \-f        # see its console
 .EE
 .RE
-.SH MEMORY
-After an app has been frozen for \fBSAVESTATE_RECLAIM_AFTER\fR seconds (120 by default),
-its memory is moved to swap at low priority; with CachyOS's zram that means compressed
-RAM, typically freeing a half to two thirds of it. Coming back right after that can hitch
-for a moment while the memory loads back in. \fBsavestate\fR shows each frozen app's memory
+.SH HOW FREEZING WORKS
+Nothing is saved or copied when an app freezes. The kernel simply stops giving its
+threads CPU time, and everything the app had stays exactly where it already was: its
+memory in RAM, its GPU memory (VRAM), its open files and network connections. That is why
+freezing and unfreezing are instant, and why the app carries on as if nothing happened.
+.PP
+Where a frozen app's data lives:
+.TP
+.B Frozen
+Unchanged: memory in RAM, GPU memory in VRAM. No CPU is used and no new work is sent to
+the GPU.
+.TP
+.B Frozen longer than SAVESTATE_RECLAIM_AFTER (120 s)
+Its normal memory is moved to swap at low priority. With zram (CachyOS's default) that
+means compressed memory, still in RAM but typically two to three times smaller; only if
+zram fills up does anything go to a disk swap partition. File data it had cached is
+dropped and read again from disk when needed. \fBGPU memory is never moved\fR: a frozen
+game or AI tool keeps all the VRAM it had.
+.TP
+.B Hibernated
+Everything in RAM (compressed swap included) is written to the disk swap partition, and
+VRAM is saved by the GPU driver if it is configured to. This is the only state that
+survives a power\-off.
+.PP
+Coming back is instant. Memory that was moved to swap is decompressed the moment the app
+touches it, which can cause a short hitch. \fBsavestate\fR shows each frozen app's memory
 in RAM and in swap.
-.SH SURVIVING A REBOOT OR POWER\-OFF
-Frozen apps live in memory, so a normal shutdown or reboot ends them like any other app.
-To keep everything, every desktop and every frozen app, across a power\-off, hibernate
-instead: \fBsystemctl hibernate\fR (or Hibernate in the power menu). This needs a disk swap
-partition or file at least about as large as your RAM in use.
+.PP
+From the inside a frozen app notices nothing except that the clock jumped forward.
+Things that depend on the outside world see the gap: network peers may time out (online
+games, calls, remote sessions), timers fire late, and games see one very long frame.
+Freezing never changes what the app was doing, and the app does not crash.
+.SH GPU WORK AND LONG JOBS
+.IP \(bu 2
+GPU jobs (image generators such as Stable Diffusion, local language models, renders,
+encoders, machine learning) pause \fBbetween\fR GPU operations: the GPU finishes the small
+piece of work it already had, then receives nothing new. When thawed the job continues
+with the next operation and the result is exactly the same. The GPU's processing power is
+freed while frozen, but its memory stays reserved, so other GPU programs have less VRAM.
+.IP \(bu 2
+Downloads, builds, renders and other long jobs make no progress while frozen and continue
+where they stopped. Press \fBMeta+K\fR first to keep them running.
+.IP \(bu 2
+If a job's server part was started from a terminal, it belongs to that terminal; if only
+a browser tab showing it freezes, the job itself keeps running.
+.SH SLEEP, HIBERNATE AND REBOOTS
+\fBSleep\fR keeps everything in RAM, frozen apps included. \fBHibernate\fR
+(\fBsystemctl hibernate\fR, or Hibernate in the power menu) writes everything to disk and
+restores every desktop and every frozen app at the next boot; it needs a disk swap
+partition or file about as large as the RAM in use. A normal reboot or shutdown ends
+frozen apps like any other running program. Apps that compute on the GPU (CUDA and
+similar) often do not survive sleep or hibernation cleanly: let GPU jobs finish, or close
+them, first.
 .SH SETTINGS
 \fI~/.config/desktop\-savestate/settings.conf\fR (edit with \fBsavestate settings\fR):
 .TP
@@ -286,6 +328,10 @@ state lives only in memory; save important work as usual.
 .BR journalctl (1),
 .BR systemd.resource\-control (5),
 .BR systemd\-run (1)
+.PP
+More documentation, including a detailed guide to what happens to memory, GPU memory,
+swap and network connections while an app is frozen, and an FAQ:
+.I /usr/share/doc/desktop\-savestate/
 .SH BUGS
 Report problems at https://github.com/Grayson\-Dyer/desktop\-savestate/issues
 .SH AUTHOR

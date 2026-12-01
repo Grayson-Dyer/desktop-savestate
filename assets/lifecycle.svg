@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 330" width="920" height="330" role="img" aria-label="Life of a frozen app: running, frozen after 2 seconds away, memory compressed into swap after 2 minutes, everything written to disk only when you hibernate. Switching back resumes instantly.">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker></defs>
+<rect x="1" y="1" width="918" height="328" rx="16" fill="#ffffff" stroke="#d0d7de" stroke-width="2"/>
+<text x="460.0" y="38" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#1f2328">Life of a frozen app</text>
+<rect x="22" y="72" width="185" height="150" rx="12" fill="#f6f8fa" stroke="#16a34a" stroke-width="2"/>
+<path d="M22,84 a12,12 0 0 1 12,-12 h161 a12,12 0 0 1 12,12 v24 h-185 z" fill="#16a34a"/>
+<text x="114.5" y="97" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#ffffff">Running</text>
+<text x="36" y="134" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">CPU: in use</text>
+<text x="36" y="157" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">Memory: in RAM</text>
+<text x="36" y="180" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">GPU memory: in VRAM</text>
+<rect x="257" y="72" width="185" height="150" rx="12" fill="#f6f8fa" stroke="#2563eb" stroke-width="2"/>
+<path d="M257,84 a12,12 0 0 1 12,-12 h161 a12,12 0 0 1 12,12 v24 h-185 z" fill="#2563eb"/>
+<text x="349.5" y="97" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#ffffff">Frozen</text>
+<text x="271" y="134" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">CPU: none</text>
+<text x="271" y="157" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">Memory: RAM, untouched</text>
+<text x="271" y="180" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">GPU memory: kept</text>
+<rect x="492" y="72" width="185" height="150" rx="12" fill="#f6f8fa" stroke="#0e7490" stroke-width="2"/>
+<path d="M492,84 a12,12 0 0 1 12,-12 h161 a12,12 0 0 1 12,12 v24 h-185 z" fill="#0e7490"/>
+<text x="584.5" y="97" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#ffffff">Frozen 2+ min</text>
+<text x="506" y="134" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">CPU: none</text>
+<text x="506" y="157" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">Memory: compressed</text>
+<text x="506" y="180" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">  in swap (zram)</text>
+<text x="506" y="203" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">GPU memory: kept</text>
+<rect x="727" y="72" width="185" height="150" rx="12" fill="#f6f8fa" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 5"/>
+<path d="M727,84 a12,12 0 0 1 12,-12 h161 a12,12 0 0 1 12,12 v24 h-185 z" fill="#7c3aed"/>
+<text x="819.5" y="97" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#ffffff">Hibernated</text>
+<text x="741" y="134" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">Machine: off</text>
+<text x="741" y="157" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">Everything on disk</text>
+<text x="741" y="180" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">Survives power-off</text>
+<text x="741" y="203" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">(optional)</text>
+<line x1="211" y1="147.0" x2="253" y2="147.0" stroke="#57606a" stroke-width="2.5" marker-end="url(#ah)"/>
+<text x="232.0" y="62" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#57606a">2 s away</text>
+<line x1="446" y1="147.0" x2="488" y2="147.0" stroke="#57606a" stroke-width="2.5" marker-end="url(#ah)"/>
+<text x="467.0" y="62" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#57606a">2 minutes</text>
+<line x1="681" y1="147.0" x2="723" y2="147.0" stroke="#57606a" stroke-width="2.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
+<text x="702.0" y="62" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#57606a">hibernate</text>
+<path d="M584.5,226 v26 H114.5 v-24" fill="none" stroke="#16a34a" stroke-width="2.5" marker-end="url(#ah)"/>
+<line x1="349.5" y1="226" x2="349.5" y2="252" stroke="#16a34a" stroke-width="2.5"/>
+<text x="349.5" y="278" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328"><tspan font-weight="700" fill="#16a34a">Switch back:</tspan> resumes instantly from the exact moment it stopped</text>
+<text x="349.5" y="298" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#57606a">(memory in swap is decompressed as it is used: at most a brief hitch)</text>
+<text x="819.5" y="278" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#57606a">next boot: everything</text>
+<text x="819.5" y="296" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#57606a">comes back as it was</text>
+</svg>

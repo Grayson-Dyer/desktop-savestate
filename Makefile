@@ -19,6 +19,11 @@ install:
 	install -Dm644 completions/savestate.fish   $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/savestate.fish
 	install -Dm644 completions/savestate.bash   $(DESTDIR)$(PREFIX)/share/bash-completion/completions/savestate
 	install -Dm644 README.md                    $(DESTDIR)$(PREFIX)/share/doc/$(PKG)/README.md
+	install -Dm644 CHANGELOG.md                 $(DESTDIR)$(PREFIX)/share/doc/$(PKG)/CHANGELOG.md
+	install -Dm644 docs/how-it-works.md         $(DESTDIR)$(PREFIX)/share/doc/$(PKG)/docs/how-it-works.md
+	install -Dm644 docs/faq.md                  $(DESTDIR)$(PREFIX)/share/doc/$(PKG)/docs/faq.md
+	install -Dm644 assets/lifecycle.svg         $(DESTDIR)$(PREFIX)/share/doc/$(PKG)/assets/lifecycle.svg
+	install -Dm644 assets/logo.svg              $(DESTDIR)$(PREFIX)/share/doc/$(PKG)/assets/logo.svg
 	install -Dm644 LICENSE                      $(DESTDIR)$(PREFIX)/share/licenses/$(PKG)/LICENSE
 
 test:

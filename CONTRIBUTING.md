@@ -1,0 +1,62 @@
+# Contributing to Desktop Save States
+
+Thanks for helping out! Bug reports, ideas and pull requests are all welcome.
+
+## Reporting a bug
+
+Use the [bug report form](https://github.com/Grayson-Dyer/desktop-savestate/issues/new/choose).
+The most useful things to include:
+
+- what you expected and what happened instead,
+- the output of `savestate why`, run on the desktop where it happened,
+- the last lines of `savestate log`,
+- `savestate version`, `plasmashell --version` and `uname -r`.
+
+If something is stuck, `savestate thaw-all` unfreezes everything right away.
+
+## Project layout
+
+| Path | What it is |
+|---|---|
+| `kwin/` | KWin script: reports windows/desktops over D-Bus, registers Meta+K |
+| `lib/desktop-savestate-daemon` | The background service (Python, D-Bus `local.savestate`) |
+| `lib/savestate-floorp-setup` | Per-desktop Floorp profile setup |
+| `bin/savestate` | The command-line tool |
+| `bin/savestate-floorp` | Launcher that opens the current desktop's Floorp |
+| `systemd/`, `dbus/` | User service and D-Bus activation files |
+| `share/` | Default never-freeze list and settings template |
+| `man/savestate.1` | The manual |
+| `docs/` | How-it-works guide and FAQ |
+| `tests/` | Daemon tests (no real cgroups or D-Bus needed) and a KWin script simulation |
+| `PKGBUILD`, `desktop-savestate.install`, `Makefile` | Arch packaging |
+
+## Development
+
+```sh
+make test          # daemon tests + KWin script simulation (needs python3; node optional)
+makepkg -si        # build and install your working copy as a package
+savestate log      # watch the service while you try things
+```
+
+After installing a change, `savestate start` restarts the service and reloads the KWin
+script.
+
+### Guidelines
+
+- **Safety first.** Never freeze a desktop component, and always unfreeze everything when the
+  service stops. Tests cover both; keep them passing.
+- **Shell:** must pass `shellcheck`. **Python:** standard library plus `dbus` and `gi` only.
+- **Docs travel with features.** If behaviour changes, update `man/savestate.1`,
+  `README.md` and the `[Unreleased]` section of `CHANGELOG.md` in the same pull request.
+- Keep messages to users plain and friendly: say what happened and what to do.
+
+## Releasing (maintainers)
+
+1. Bump the version in `PKGBUILD` (`pkgver`), `bin/savestate` (`VERSION`),
+   `kwin/metadata.json` and the `.TH` line of `man/savestate.1`.
+2. Move `[Unreleased]` entries in `CHANGELOG.md` under the new version and date.
+3. Regenerate `.SRCINFO`: `makepkg --printsrcinfo > .SRCINFO`.
+4. Commit, then tag and push: `git tag v1.2.3 && git push origin main v1.2.3`.
+
+The release workflow builds the package and publishes the GitHub release, with the notes
+taken from the changelog.

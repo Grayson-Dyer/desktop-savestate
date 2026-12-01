@@ -1,0 +1,118 @@
+# FAQ
+
+- [Will freezing crash my apps?](#will-freezing-crash-my-apps)
+- [Does it slow anything down?](#does-it-slow-anything-down)
+- [Will my Discord call drop?](#will-my-discord-call-drop)
+- [What about multiplayer games?](#what-about-multiplayer-games)
+- [Why don't my Steam games freeze?](#why-dont-my-steam-games-freeze)
+- [My game pauses on another desktop even with savestate paused](#my-game-pauses-on-another-desktop-even-with-savestate-paused)
+- [Can I run a server that never freezes?](#can-i-run-a-server-that-never-freezes)
+- [What about AI tools like Stable Diffusion?](#what-about-ai-tools-like-stable-diffusion)
+- [Why doesn't my browser freeze?](#why-doesnt-my-browser-freeze)
+- [I launched an app and it opened on a different desktop](#i-launched-an-app-and-it-opened-on-a-different-desktop)
+- [Can frozen apps survive a reboot?](#can-frozen-apps-survive-a-reboot)
+- [How much does Desktop Save States itself use?](#how-much-does-desktop-save-states-itself-use)
+- [Does it work on X11, GNOME or other desktops?](#does-it-work-on-x11-gnome-or-other-desktops)
+- [How do I keep one app always running?](#how-do-i-keep-one-app-always-running)
+- [Something is stuck. What do I do?](#something-is-stuck-what-do-i-do)
+
+### Will freezing crash my apps?
+
+No. Freezing pauses a program without changing anything inside it; when it resumes it
+continues from the exact instruction where it stopped. What can happen is that things
+*outside* the program, like a game server or a call, give up waiting while it's frozen.
+See [How freezing works](how-it-works.md#what-a-frozen-program-notices).
+
+### Does it slow anything down?
+
+No. Apps you are using run exactly as before. Freezing and unfreezing are instant. The
+only delay you may notice is a short hitch when you return to an app whose memory was
+moved to swap after it had been frozen for a while; set `SAVESTATE_RECLAIM_AFTER=0` with
+`savestate settings` if you'd rather keep everything in RAM.
+
+### Will my Discord call drop?
+
+No. Vesktop and Discord are on the default never-freeze list, so they always keep
+running. Discord in a browser tab is a different story: it freezes with the browser.
+
+### What about multiplayer games?
+
+A frozen game goes silent. A few seconds away usually just looks like lag; longer usually
+disconnects you, just like losing your internet would. The game itself doesn't crash. For
+online games, leave them unfrozen: press **Meta+K** on the game, or run `savestate pause`
+for your gaming session.
+
+### Why don't my Steam games freeze?
+
+Steam is on the never-freeze list (so downloads, friends and the tray keep working), and
+games run inside Steam. To freeze a single-player game on purpose, set its launch options to:
+
+```
+systemd-run --user --scope --slice=app.slice --collect --quiet %command%
+```
+
+### My game pauses on another desktop even with savestate paused
+
+That's Wayland, not Desktop Save States. Many games wait for the screen to draw their next
+frame, and a window on a desktop you aren't looking at is never drawn, so the game waits.
+Turning VSync off in the game usually lets it keep running in the background.
+
+### Can I run a server that never freezes?
+
+Yes. Either start it from Konsole (never frozen by default), press **Meta+K** on its
+terminal, or run it as a background service with no window:
+
+```sh
+systemd-run --user --unit=minecraft --working-directory="$HOME/mcserver" \
+    java -Xmx6G -jar server.jar nogui
+```
+
+### What about AI tools like Stable Diffusion?
+
+If the generator is frozen mid-job it pauses between steps and continues with an identical
+result when you come back. The GPU's processing power is freed while frozen but its memory
+(VRAM) stays reserved, so a game you start meanwhile has less to work with. If the
+generator runs from Konsole or as a service and only the browser tab freezes, generation
+just keeps going. Details in [GPU work](how-it-works.md#gpu-work-ai-tools-rendering-encoding).
+
+### Why doesn't my browser freeze?
+
+One browser program usually runs all its windows. If it has a window on the desktop you're
+on, it can't be frozen for the other desktops. For Floorp, `savestate floorp-setup` gives
+each desktop its own copy so each one freezes on its own. `savestate why` shows the reason
+for any app.
+
+### I launched an app and it opened on a different desktop
+
+Some apps run only one copy and hand new windows to it. Desktop Save States wakes a frozen
+copy when you launch it again so the new window opens where you are, but the app itself
+decides where its window goes. If it insists on its own desktop, use that desktop or move
+the window.
+
+### Can frozen apps survive a reboot?
+
+Only through hibernation: `systemctl hibernate` writes everything in memory to disk and
+restores it at the next boot. A normal reboot ends frozen apps like any running program.
+
+### How much does Desktop Save States itself use?
+
+Almost nothing: a small Python service that sleeps until you switch desktops or open a
+window (a few tens of MB of RAM, no measurable CPU), plus a tiny KWin script.
+
+### Does it work on X11, GNOME or other desktops?
+
+It's built and tested for KDE Plasma 6 on Wayland with systemd. The freezing itself works on
+any systemd Linux, but window tracking relies on KWin, so other desktops are not supported.
+
+### How do I keep one app always running?
+
+- For now: press **Meta+K** on its window (press again to undo; resets when the app closes).
+- Always: `savestate exclude` and add a word from its name.
+- Visible everywhere: right-click its title bar → Move to Desktop → All Desktops.
+
+### Something is stuck. What do I do?
+
+`savestate thaw-all` unfreezes everything immediately, and `savestate pause` stops freezing
+until you run `savestate resume`. Then `savestate why` and `savestate log` show what was
+going on. If you think it's a bug, please
+[open an issue](https://github.com/Grayson-Dyer/desktop-savestate/issues/new/choose).
