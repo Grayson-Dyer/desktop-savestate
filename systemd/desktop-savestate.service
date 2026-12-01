@@ -1,0 +1,22 @@
+[Unit]
+Description=Desktop Save States (freeze apps on virtual desktops you're not using)
+Documentation=man:savestate(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=local.savestate
+Environment=SAVESTATE_RECLAIM_AFTER=120
+Environment=SAVESTATE_FREEZE_DELAY=2
+# Your own timings (see: savestate settings)
+EnvironmentFile=-%h/.config/desktop-savestate/settings.conf
+ExecStart=/usr/bin/python3 /usr/lib/desktop-savestate/desktop-savestate-daemon
+# Safety net: whatever happens to the daemon, nothing stays frozen
+ExecStopPost=-/usr/bin/savestate thaw-all
+Restart=on-failure
+RestartSec=2
+Slice=background.slice
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,20 @@
+{
+    "KPlugin": {
+        "Name": "Desktop Save States",
+        "Description": "Freezes apps on virtual desktops you're not using and resumes them exactly as they were when you switch back.",
+        "Icon": "media-playback-pause",
+        "Authors": [
+            {
+                "Name": "Grayson Dyer"
+            }
+        ],
+        "Id": "desktop-savestate",
+        "Version": "1.0.0",
+        "License": "MIT",
+        "EnabledByDefault": true,
+        "Website": "https://github.com/Grayson-Dyer/desktop-savestate"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js",
+    "KPackageStructure": "KWin/Script"
+}

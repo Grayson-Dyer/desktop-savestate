@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""
+savestate-floorp-setup: give every virtual desktop its own copy of your Floorp.
+
+  savestate floorp-setup   copy your current Floorp profile for Desktops 2..N
+  savestate floorp-undo    go back to one shared Floorp (copies are kept on disk)
+  (--relink: only rewrite the Floorp menu entries, used by "savestate migrate")
+
+Desktop 1 keeps your original profile. Desktops 2..N get exact copies (tabs,
+extensions, settings, saved passwords, cookies) made from one snapshot. Only the
+Mozilla-account (Sync) sign-in is removed from the copies, because identical
+copies signed into Sync would fight each other; sign in again in each one.
+Making copies needs Floorp completely closed.
+"""
+import configparser
+import fcntl
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+LAUNCH = os.path.join(HOME, ".local/share/desktop-savestate/floorp-launch")
+LAUNCH_SCRIPT = """#!/bin/sh
+# Made by "savestate floorp-setup" (Desktop Save States).
+# Opens the Floorp that belongs to the virtual desktop you're on. If Desktop Save
+# States is uninstalled, falls back to plain Floorp so your icon and links keep working.
+if [ -x /usr/bin/savestate-floorp ] && [ -f "$HOME/.config/desktop-savestate/floorp.conf" ]; then
+  exec /usr/bin/savestate-floorp "$@"
+fi
+if command -v floorp >/dev/null 2>&1; then exec floorp "$@"; fi
+exec flatpak run one.ablaze.floorp "$@"
+"""
+CONF_DIR = os.path.join(HOME, ".config/desktop-savestate")
+CONF = os.path.join(CONF_DIR, "floorp.conf")
+APPS = os.path.join(HOME, ".local/share/applications")
+MARK = "X-DesktopSaveState=true"
+DESKTOP_DIRS = os.environ.get("SAVESTATE_DESKTOP_DIRS", ":".join([
+    "/usr/share/applications", "/usr/local/share/applications",
+    os.path.join(HOME, ".local/share/flatpak/exports/share/applications"),
+    "/var/lib/flatpak/exports/share/applications"])).split(":")
+MIN_DESKTOPS = 4
+SKIP = {"lock", ".parentlock", "parent.lock"}
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def die(msg):
+    print(f"\033[31m✗\033[0m {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def ok(msg):
+    say(f"\033[32m✓\033[0m {msg}")
+
+
+def read_ini(path):
+    ini = configparser.RawConfigParser()
+    ini.optionxform = str  # keep Firefox's key case (Name, Path, IsRelative...)
+    ini.read(path)
+    return ini
+
+
+def find_root():
+    pats = [".floorp/profiles.ini", ".config/floorp/profiles.ini",
+            ".config/*floorp*/profiles.ini", ".var/app/*floorp*/.floorp/profiles.ini",
+            ".var/app/*floorp*/config/floorp/profiles.ini", ".config/mozilla/floorp/profiles.ini"]
+    found = []
+    for p in pats:
+        for f in glob.glob(os.path.join(HOME, p)):
+            r = os.path.dirname(os.path.realpath(f))
+            if r not in found:
+                found.append(r)
+    if not found:
+        die("Couldn't find Floorp's profiles.ini. Send Claude the output of:\n"
+            "    find ~ -name profiles.ini -path '*floorp*' 2>/dev/null")
+    # several Floorp installs: pick the one whose default profile was used most recently
+    def last_used(root):
+        try:
+            return os.path.getmtime(main_profile(root)[1])
+        except Exception:
+            return 0
+    return max(found, key=last_used)
+
+
+def resolve(root, sec):
+    p = sec.get("Path", "")
+    return os.path.join(root, p) if sec.get("IsRelative", "1") == "1" else p
+
+
+def main_profile(root):
+    """(name, absolute dir) of the profile Floorp opens by default."""
+    ini = read_ini(os.path.join(root, "profiles.ini"))
+    profs = [ini[s] for s in ini.sections() if s.startswith("Profile")]
+    target = None
+    for s in ini.sections():
+        if s.startswith("Install") and ini[s].get("Default"):
+            target = ini[s]["Default"]
+            break
+    for sec in profs:
+        if target and sec.get("Path") == target:
+            return sec.get("Name"), resolve(root, sec)
+    for sec in profs:
+        if sec.get("Default") == "1":
+            return sec.get("Name"), resolve(root, sec)
+    if profs:
+        return profs[0].get("Name"), resolve(root, profs[0])
+    die("profiles.ini has no profiles in it.")
+
+
+def in_use(profile_dir):
+    """True if a Floorp is running on this profile (it holds a lock, even when frozen)."""
+    try:
+        with open(os.path.join(profile_dir, ".parentlock"), "a") as f:
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(f, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+
+
+def desktop_count():
+    try:
+        r = subprocess.run(["busctl", "--user", "--json=short", "get-property", "org.kde.KWin",
+                            "/VirtualDesktopManager", "org.kde.KWin.VirtualDesktopManager",
+                            "desktops"], capture_output=True, text=True, timeout=3)
+        return len(json.loads(r.stdout)["data"])
+    except Exception:
+        return 0
+
+
+def dir_size(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def gib(n):
+    return f"{n / 2**30:.1f} GiB"
+
+
+def sanitize(profile_dir):
+    """Remove the Mozilla-account/Sync identity so copies don't clash with each other."""
+    for f in ("signedInUser.json",):
+        try:
+            os.remove(os.path.join(profile_dir, f))
+        except FileNotFoundError:
+            pass
+    prefs = os.path.join(profile_dir, "prefs.js")
+    if os.path.exists(prefs):
+        with open(prefs, encoding="utf-8", errors="surrogateescape") as f:
+            lines = f.readlines()
+        keep = [ln for ln in lines if not ln.startswith(
+            ('user_pref("services.sync.', 'user_pref("identity.fxaccounts.'))]
+        with open(prefs, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.writelines(keep)
+
+
+def relocate(copy_dir, old_dir):
+    """Some profile files remember the folder they live in; point them at the copy."""
+    for name in ("pkcs11.txt", "extensions.json", "compatibility.ini"):
+        f = os.path.join(copy_dir, name)
+        try:
+            with open(f, encoding="utf-8", errors="surrogateescape") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if old_dir in text:
+            with open(f, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                fh.write(text.replace(old_dir, copy_dir))
+    try:  # startup cache with old paths; Floorp rebuilds it
+        os.remove(os.path.join(copy_dir, "addonStartup.json.lz4"))
+    except FileNotFoundError:
+        pass
+
+
+def floorp_cmd():
+    if shutil.which("floorp"):
+        return "(floorp)"
+    if shutil.which("flatpak") and subprocess.run(
+            ["flatpak", "info", "one.ablaze.floorp"], capture_output=True).returncode == 0:
+        return "(flatpak run one.ablaze.floorp)"
+    die("Can't find the floorp command or the Floorp flatpak.")
+
+
+def rewrite_exec(value):
+    """Point a .desktop Exec= line at our launcher, keeping Floorp's own arguments."""
+    toks = value.split()
+    if toks and os.path.basename(toks[0]) == "flatpak":
+        idx = next((i for i, t in enumerate(toks) if "floorp" in t.lower() and not t.startswith("-")), None)
+        args = toks[idx + 1:] if idx is not None else []
+        args = [t for t in args if t not in ("@@u", "@@", "@@u%u")]
+    else:
+        args = toks[1:]
+    return " ".join([LAUNCH] + args)
+
+
+def override_launchers():
+    """Make the normal Floorp icon/menu entry (and links) open the current desktop's profile."""
+    os.makedirs(APPS, exist_ok=True)
+    os.makedirs(os.path.dirname(LAUNCH), exist_ok=True)
+    with open(LAUNCH, "w") as f:
+        f.write(LAUNCH_SCRIPT)
+    os.chmod(LAUNCH, 0o755)
+    done = []
+    for d in DESKTOP_DIRS:
+        for src in glob.glob(os.path.join(d, "*.desktop")):
+            base = os.path.basename(src)
+            if "floorp" not in base.lower() or base == "savestate-floorp.desktop":
+                continue
+            dst = os.path.join(APPS, base)
+            if base in done:
+                continue
+            if os.path.exists(dst):
+                with open(dst, encoding="utf-8") as f:
+                    if MARK not in f.read():
+                        shutil.copy2(dst, dst + ".savestate-backup")
+            out = []
+            with open(src, encoding="utf-8") as f:
+                for ln in f.read().splitlines():
+                    if ln.startswith(("TryExec=", "DBusActivatable=")):
+                        continue
+                    if ln.startswith("Exec="):
+                        ln = "Exec=" + rewrite_exec(ln[5:])
+                    out.append(ln)
+                    if ln.strip() == "[Desktop Entry]":
+                        out.append(MARK)
+            with open(dst, "w", encoding="utf-8") as f:
+                f.write("\n".join(out) + "\n")
+            done.append(base)
+    subprocess.run(["kbuildsycoca6"], capture_output=True)
+    return done
+
+
+def setup():
+    root = find_root()
+    main_name, main_dir = main_profile(root)
+    say(f"Floorp folder:    {root}")
+    say(f"Your profile:     {main_name}  ({main_dir})")
+    want = max(desktop_count(), MIN_DESKTOPS)
+    pdir = os.path.join(root, "savestate-profiles")
+    template = os.path.join(pdir, "template")
+    todo = [k for k in range(2, want + 1) if not os.path.isdir(os.path.join(pdir, f"desktop-{k}"))]
+    ini_now = read_ini(os.path.join(root, "profiles.ini"))
+    registered = {ini_now[s].get("Name") for s in ini_now.sections() if s.startswith("Profile")}
+    unregistered = [k for k in range(2, want + 1) if f"desktop-{k}" not in registered]
+    if (todo or unregistered) and in_use(main_dir):
+        die("Floorp is still running. Run 'savestate pause', quit Floorp completely\n"
+            "  (every window, including ones on other desktops), then run this again.")
+
+    size = dir_size(main_dir)
+    need = size * (len(todo) + (0 if os.path.isdir(template) else 1)) * 1.05
+    free = shutil.disk_usage(root).free
+    say(f"Profile size:     {gib(size)}   copies to make: {len(todo)}   free space: {gib(free)}")
+    if need > free:
+        die(f"Not enough free space (need about {gib(need)}).")
+
+    ignore = shutil.ignore_patterns(*SKIP)
+    os.makedirs(pdir, exist_ok=True)
+    if not os.path.isdir(template):  # one snapshot all copies come from
+        shutil.copytree(main_dir, template, symlinks=True, ignore=ignore)
+        sanitize(template)
+        ok("Snapshot of your profile saved")
+    for k in todo:
+        dest = os.path.join(pdir, f"desktop-{k}")
+        shutil.copytree(template, dest, symlinks=True, ignore=ignore)
+        relocate(dest, main_dir)
+        ok(f"Desktop {k}: copy created")
+
+    # Register the copies so Floorp knows them by name (-P desktop-N)
+    ini_path = os.path.join(root, "profiles.ini")
+    ini = read_ini(ini_path)
+    names = {ini[s].get("Name") for s in ini.sections() if s.startswith("Profile")}
+    nums = [int(s[7:]) for s in ini.sections() if s.startswith("Profile") and s[7:].isdigit()]
+    nxt = max(nums, default=-1) + 1
+    added = 0
+    for k in range(2, want + 1):
+        if f"desktop-{k}" in names:
+            continue
+        ini[f"Profile{nxt}"] = {"Name": f"desktop-{k}", "IsRelative": "1",
+                                "Path": f"savestate-profiles/desktop-{k}"}
+        nxt += 1
+        added += 1
+    if added:
+        if not os.path.exists(ini_path + ".savestate-backup"):
+            shutil.copy2(ini_path, ini_path + ".savestate-backup")
+        with open(ini_path, "w") as f:
+            ini.write(f, space_around_delimiters=False)
+        ok(f"Registered {added} profile(s) with Floorp")
+
+    os.makedirs(CONF_DIR, exist_ok=True)
+    with open(CONF, "w") as f:
+        f.write(f"FLOORP_CMD={floorp_cmd()}\n"
+                f"FLOORP_ROOT='{root}'\n"
+                f"FLOORP_MAIN_NAME='{main_name}'\n"
+                f"FLOORP_MAIN_DIR='{main_dir}'\n")
+    launchers = override_launchers()
+    if launchers:
+        ok(f"Floorp icon now opens the current desktop's Floorp ({', '.join(launchers)})")
+    else:
+        say("! Couldn't find Floorp's menu entry; launch it with: savestate-floorp")
+    say("")
+    say(f"Done: Desktop 1 = your profile, Desktops 2-{want} = copies.")
+    say("In each copy, sign in to your Mozilla account again if you use Sync.")
+
+
+def relink():
+    """Rewrite the Floorp menu entries for an existing setup (no copying)."""
+    if not os.path.exists(CONF):
+        die("Per-desktop Floorp isn't set up. Run: savestate floorp-setup")
+    launchers = override_launchers()
+    ok(f"Floorp menu entries point at the per-desktop launcher ({', '.join(launchers) or 'none found'})")
+
+
+def undo():
+    removed, restored = [], []
+    for f in glob.glob(os.path.join(APPS, "*.desktop")):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                ours = MARK in fh.read()
+        except OSError:
+            continue
+        if ours:
+            os.remove(f)
+            removed.append(os.path.basename(f))
+            if os.path.exists(f + ".savestate-backup"):
+                os.rename(f + ".savestate-backup", f)
+                restored.append(os.path.basename(f))
+    root = None
+    if os.path.exists(CONF):
+        for ln in open(CONF):
+            if ln.startswith("FLOORP_ROOT="):
+                root = ln.split("=", 1)[1].strip().strip("'")
+        os.remove(CONF)
+    try:
+        os.remove(LAUNCH)
+    except FileNotFoundError:
+        pass
+    subprocess.run(["kbuildsycoca6"], capture_output=True)
+    ok("Back to one shared Floorp: the Floorp icon opens your normal profile again")
+    if restored:
+        say(f"  (put back your own customized {', '.join(restored)})")
+    if root:
+        say(f"The per-desktop copies are still in {root}/savestate-profiles")
+        say("Delete that folder yourself if you don't want them (Floorp will just list them as extra profiles).")
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    {"--undo": undo, "--relink": relink}.get(arg, setup)()

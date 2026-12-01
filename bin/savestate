@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# savestate: control Desktop Save States. Full manual: man savestate
+VERSION=1.0.0
+U=$(id -u)
+APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
+LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
+DATADIR="${SAVESTATE_DATA_DIR:-/usr/share/desktop-savestate}"
+CONF_DIR="$HOME/.config/desktop-savestate"
+SERVICE=desktop-savestate.service
+
+usage() {
+  cat <<'EOF'
+savestate: freeze apps on virtual desktops you're not using; resume them exactly
+when you come back.
+
+  savestate                 show what's frozen and how much memory it uses
+  savestate why             explain why each app is (or isn't) frozen right now
+  savestate pause           unfreeze everything and stop freezing
+  savestate resume          start freezing again
+  savestate thaw-all        unfreeze everything right now (emergency button)
+  savestate exclude         edit the never-freeze list
+  savestate settings        edit timing settings (freeze delay, swap delay)
+  savestate log             watch what it's doing, live
+  savestate start           start it now in this session (it auto-starts at login)
+  savestate floorp-setup    give each virtual desktop its own copy of Floorp
+  savestate floorp-undo     go back to one shared Floorp
+  savestate migrate         switch from the old home-folder install to this package
+  savestate version         show the version
+
+  Meta+K                    keep the app you're looking at running (toggle)
+
+Full manual:  man savestate
+EOF
+}
+
+thaw_all() {
+  # Tell the daemon (only if it's running; never auto-start it from here)...
+  busctl --user --auto-start=no call local.savestate /local/savestate local.savestate ThawAll >/dev/null 2>&1
+  # ...and unfreeze directly, which works even if the daemon is dead.
+  for f in "$APP_SLICE"/*/cgroup.freeze; do
+    [ -e "$f" ] && echo 0 > "$f" 2>/dev/null
+  done
+  return 0
+}
+
+ensure_conf() {
+  mkdir -p "$CONF_DIR"
+  [ -f "$CONF_DIR/never-freeze.txt" ] || cp "$DATADIR/never-freeze.txt" "$CONF_DIR/never-freeze.txt"
+}
+
+kwin_scripting() { busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting "$@"; }
+
+start_now() {
+  systemctl --user daemon-reload
+  systemctl --user restart "$SERVICE"
+  kwin_scripting start >/dev/null 2>&1
+  sleep 1
+  local ok=1
+  if systemctl --user is-active --quiet "$SERVICE"; then
+    echo "✓ background service running"
+  else
+    echo "✗ service didn't start: journalctl --user -u desktop-savestate -n 30"; ok=0
+  fi
+  if kwin_scripting isScriptLoaded s desktop-savestate 2>/dev/null | grep -q true; then
+    echo "✓ KWin script loaded"
+  else
+    echo "! KWin script not loaded yet: log out and back in, or enable 'Desktop Save States'"
+    echo "  in System Settings > Window Management > KWin Scripts."; ok=0
+  fi
+  [ "$ok" = 1 ]
+}
+
+old_install_present() {
+  [ -e "$HOME/.local/bin/desktop-savestate-daemon" ] || [ -e "$HOME/.config/systemd/user/$SERVICE" ] \
+    || [ -d "$HOME/.local/share/kwin/scripts/desktop-savestate" ]
+}
+
+migrate() {
+  if ! old_install_present; then
+    echo "No old home-folder install found. Nothing to migrate."
+    return 0
+  fi
+  echo "Removing the old home-folder install (your settings and Floorp copies are kept)..."
+  thaw_all
+  systemctl --user disable --now "$SERVICE" >/dev/null 2>&1
+  kwin_scripting unloadScript s desktop-savestate >/dev/null 2>&1
+  # Old installer pointed the default browser at its own link handler: undo that.
+  if [ -f "$CONF_DIR/previous-browser" ]; then
+    pm=$(sed -n 's/^mime=//p' "$CONF_DIR/previous-browser")
+    pk=$(sed -n 's/^kde=//p' "$CONF_DIR/previous-browser")
+    if [ -n "$pm" ]; then
+      xdg-mime default "$pm" x-scheme-handler/http x-scheme-handler/https text/html application/xhtml+xml
+    fi
+    if [ -n "$pk" ]; then
+      kwriteconfig6 --file kdeglobals --group General --key BrowserApplication "$pk"
+    else
+      kwriteconfig6 --file kdeglobals --group General --key BrowserApplication --delete
+    fi
+    rm -f "$CONF_DIR/previous-browser"
+  fi
+  rm -rf "$HOME/.local/share/kwin/scripts/desktop-savestate"
+  rm -f "$HOME/.config/systemd/user/$SERVICE" \
+        "$HOME/.config/systemd/user/graphical-session.target.wants/$SERVICE" \
+        "$HOME/.local/share/dbus-1/services/local.savestate.service" \
+        "$HOME/.local/share/applications/savestate-floorp.desktop" \
+        "$HOME/.local/bin/desktop-savestate-daemon" "$HOME/.local/bin/savestate" \
+        "$HOME/.local/bin/savestate-open" "$HOME/.local/bin/savestate-floorp" \
+        "$HOME/.local/bin/savestate-floorp-setup"
+  echo "✓ old files removed"
+  if [ -f "$CONF_DIR/floorp.conf" ]; then
+    /usr/bin/python3 "$LIBDIR/savestate-floorp-setup" --relink
+  fi
+  ensure_conf
+  start_now
+  echo "Done. Open a new terminal tab so 'savestate' points at the package version."
+}
+
+if [ "${1:-status}" != migrate ] && old_install_present; then
+  echo "! Old home-folder install found. Run once:  /usr/bin/savestate migrate" >&2
+fi
+
+case "${1:-status}" in
+  status)
+    if [ -e "$CONF_DIR/paused" ]; then
+      echo "State: PAUSED (nothing gets frozen). Run 'savestate resume' to turn it back on."
+    else
+      echo "State: $(systemctl --user is-active "$SERVICE" 2>/dev/null)"
+    fi
+    n=0
+    printf '%-60s %12s %12s\n' "FROZEN APP" "IN RAM" "SWAPPED"
+    for d in "$APP_SLICE"/*/; do
+      grep -qx 'frozen 1' "$d/cgroup.events" 2>/dev/null || continue
+      n=$((n + 1))
+      ram=$(( $(cat "$d/memory.current" 2>/dev/null || echo 0) / 1048576 ))
+      sw=$(( $(cat "$d/memory.swap.current" 2>/dev/null || echo 0) / 1048576 ))
+      printf '%-60s %8s MiB %8s MiB\n' "$(basename "$d")" "$ram" "$sw"
+    done
+    [ "$n" -eq 0 ] && echo "(nothing frozen right now)"
+    ;;
+  why)
+    /usr/bin/python3 -c '
+import dbus
+o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
+print(o.Explain(dbus_interface="local.savestate"))
+' 2>/dev/null || echo "Can't reach the service. Check: systemctl --user status desktop-savestate"
+    ;;
+  thaw-all)
+    thaw_all
+    echo "Everything unfrozen."
+    ;;
+  pause)
+    mkdir -p "$CONF_DIR" && touch "$CONF_DIR/paused"
+    thaw_all
+    echo "Paused: everything unfrozen, nothing will be frozen until 'savestate resume'."
+    ;;
+  resume)
+    rm -f "$CONF_DIR/paused"
+    echo "Resumed. Takes effect the next time you switch desktops."
+    ;;
+  exclude)
+    ensure_conf
+    "${EDITOR:-nano}" "$CONF_DIR/never-freeze.txt"
+    ;;
+  settings)
+    mkdir -p "$CONF_DIR"
+    [ -f "$CONF_DIR/settings.conf" ] || cp "$DATADIR/settings.conf" "$CONF_DIR/settings.conf"
+    "${EDITOR:-nano}" "$CONF_DIR/settings.conf" && systemctl --user restart "$SERVICE" \
+      && echo "Settings applied (switch desktops once to re-freeze anything that was frozen)."
+    ;;
+  log)
+    journalctl --user -u desktop-savestate -n 40 -f -o cat
+    ;;
+  start)
+    ensure_conf
+    start_now
+    ;;
+  floorp-setup)
+    /usr/bin/python3 "$LIBDIR/savestate-floorp-setup"
+    ;;
+  floorp-undo)
+    /usr/bin/python3 "$LIBDIR/savestate-floorp-setup" --undo
+    ;;
+  migrate)
+    migrate
+    ;;
+  version|--version|-V)
+    echo "desktop-savestate $VERSION"
+    ;;
+  help|--help|-h)
+    usage
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac

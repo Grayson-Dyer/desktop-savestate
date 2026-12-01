@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=local.savestate
+Exec=/bin/false
+SystemdService=desktop-savestate.service

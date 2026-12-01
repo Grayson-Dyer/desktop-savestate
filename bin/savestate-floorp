@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# savestate-floorp: open Floorp with the profile that belongs to the virtual
+# desktop you're on (Desktop 1 = your original profile, Desktop N = "desktop-N").
+# Each profile runs as its own program, so each desktop's Floorp freezes on its own.
+CONF="$HOME/.config/desktop-savestate/floorp.conf"
+
+if [[ ! -f "$CONF" ]]; then           # per-desktop Floorp not set up: plain Floorp
+  if command -v floorp >/dev/null; then exec floorp "$@"; fi
+  exec flatpak run one.ablaze.floorp "$@"
+fi
+# shellcheck source=/dev/null
+source "$CONF"   # FLOORP_CMD (array), FLOORP_ROOT, FLOORP_MAIN_NAME, FLOORP_MAIN_DIR
+
+# Which desktop am I on? (1-based position, asked from KWin)
+n=$(/usr/bin/python3 - <<'PY' 2>/dev/null
+import json, subprocess
+def prop(name):
+    r = subprocess.run(["busctl", "--user", "--json=short", "get-property", "org.kde.KWin",
+                        "/VirtualDesktopManager", "org.kde.KWin.VirtualDesktopManager", name],
+                       capture_output=True, text=True, timeout=3)
+    return json.loads(r.stdout)["data"]
+cur = prop("current")
+for pos, did, _name in prop("desktops"):
+    if did == cur:
+        print(int(pos) + 1)
+        break
+PY
+)
+[[ "$n" =~ ^[0-9]+$ ]] || n=1
+
+if (( n <= 1 )); then
+  name="$FLOORP_MAIN_NAME"; dir="$FLOORP_MAIN_DIR"
+else
+  name="desktop-$n"; dir="$FLOORP_ROOT/savestate-profiles/desktop-$n"
+  if [[ ! -d "$dir" ]]; then
+    notify-send -i dialog-information "Desktop Save States" \
+      "No Floorp profile for Desktop $n yet. Close Floorp and run 'savestate floorp-setup' to add one. Opening Desktop 1's profile." 2>/dev/null
+    n=1; name="$FLOORP_MAIN_NAME"; dir="$FLOORP_MAIN_DIR"
+  fi
+fi
+
+# Is that profile already running? (Floorp holds a lock on .parentlock while open,
+# even while frozen.) If yes, Floorp hands our request to it; if not, start it fresh.
+extra=()
+if /usr/bin/python3 -c 'import fcntl, sys
+f = open(sys.argv[1], "a")
+fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$dir/.parentlock" 2>/dev/null; then
+  extra=(--new-instance)
+fi
+
+# Run in a scope named after the desktop, so Desktop Save States can tell the
+# profiles apart (and only wakes the right one if you relaunch it).
+unit="app-floorp-desktop-${n}-$$${RANDOM}"
+if command -v systemd-run >/dev/null; then
+  exec systemd-run --user --scope --slice=app.slice --collect --quiet --unit="$unit" -- \
+       "${FLOORP_CMD[@]}" -P "$name" "${extra[@]}" "$@"
+fi
+exec "${FLOORP_CMD[@]}" -P "$name" "${extra[@]}" "$@"

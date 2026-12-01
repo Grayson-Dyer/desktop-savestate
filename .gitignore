@@ -1,0 +1,6 @@
+# makepkg output
+/pkg/
+/src/
+*.pkg.tar.*
+*.log
+__pycache__/

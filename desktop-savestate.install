@@ -1,0 +1,72 @@
+# pacman install hooks for desktop-savestate (these run as root).
+
+_users() {   # users logged in right now
+  loginctl list-users --no-legend 2>/dev/null | awk '{print $2}'
+}
+
+_in_session() {   # run a command inside a user's desktop session
+  timeout 10 systemd-run --user -M "$1@" --quiet --wait --collect "${@:2}" >/dev/null 2>&1
+}
+
+_kwin() {   # load/reload the KWin script for everyone logged in
+  for u in $(_users); do
+    _in_session "$u" sh -c 'busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s desktop-savestate; busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting start'
+  done
+}
+
+post_install() {
+  # Start automatically at every login, for every user
+  systemctl --global enable desktop-savestate.service >/dev/null 2>&1
+  for u in $(_users); do
+    systemctl --user -M "$u@" daemon-reload >/dev/null 2>&1
+    systemctl --user -M "$u@" start desktop-savestate.service >/dev/null 2>&1
+  done
+  _kwin
+  cat <<'MSG'
+
+==> Desktop Save States is installed and starts automatically at every login.
+==>   Manual:          man savestate
+==>   Quick help:      savestate help
+==>   Check it's on:   savestate start
+==>
+==> Coming from the old install-desktop-savestate.sh version? Run this once:
+==>     /usr/bin/savestate migrate
+==> (Use the full path: the old copy in ~/.local/bin would run otherwise.)
+
+MSG
+}
+
+post_upgrade() {
+  systemctl --global enable desktop-savestate.service >/dev/null 2>&1
+  for u in $(_users); do
+    systemctl --user -M "$u@" daemon-reload >/dev/null 2>&1
+    systemctl --user -M "$u@" try-restart desktop-savestate.service >/dev/null 2>&1
+  done
+  _kwin
+  echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."
+}
+
+pre_remove() {
+  # Stop it everywhere and make sure nothing is left frozen
+  for u in $(_users); do
+    systemctl --user -M "$u@" stop desktop-savestate.service >/dev/null 2>&1
+    _in_session "$u" busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s desktop-savestate
+  done
+  for f in /sys/fs/cgroup/user.slice/user-*.slice/user@*.service/app.slice/*/cgroup.freeze; do
+    [ -e "$f" ] && echo 0 > "$f" 2>/dev/null
+  done
+  systemctl --global disable desktop-savestate.service >/dev/null 2>&1
+  return 0
+}
+
+post_remove() {
+  cat <<'MSG'
+
+==> Desktop Save States removed. Nothing is frozen anymore.
+==> Left in your home folder, delete if you like:
+==>   ~/.config/desktop-savestate/      your never-freeze list and settings
+==>   <Floorp folder>/savestate-profiles/   the per-desktop Floorp copies
+==> Your Floorp icon and links keep working (they fall back to normal Floorp).
+
+MSG
+}

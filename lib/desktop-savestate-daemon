@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+"""
+desktop-savestate-daemon
+
+Freezes apps whose windows are all on virtual desktops you are not looking at,
+thaws them the moment you switch back, and after they have been frozen for a
+while pushes their memory into (compressed) swap so they stop taking up RAM.
+
+The KWin script "desktop-savestate" reports every app window and whether it is
+visible on the current desktop. We freeze per systemd scope (the app-*.scope /
+app-*.service / run-*.scope groups under app.slice) with the cgroup v2 freezer:
+frozen processes use no CPU and resume exactly where they were.
+
+Safety: an app is never frozen while any of its windows (menus, popups, panels)
+is on screen, and never if its group contains a piece of the desktop itself
+(plasmashell, KWin, Xwayland, portals, PipeWire...), e.g. when plasmashell was
+restarted from a terminal and ended up living inside that terminal's group.
+
+If you launch an app again while its running copy is frozen on another desktop
+(Floorp, VS Code, System Settings... hand new windows to the running copy), we
+wake that copy for a few seconds so the new window can open where you are.
+"""
+import errno
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+UID = os.getuid()
+APP_SLICE = os.environ.get(
+    "SAVESTATE_APP_SLICE",
+    f"/sys/fs/cgroup/user.slice/user-{UID}.slice/user@{UID}.service/app.slice",
+)
+CONF_DIR = os.path.expanduser("~/.config/desktop-savestate")
+DATA_DIR = os.environ.get("SAVESTATE_DATA_DIR", "/usr/share/desktop-savestate")
+EXCLUDE_FILE = os.path.join(CONF_DIR, "never-freeze.txt")
+PAUSE_FILE = os.path.join(CONF_DIR, "paused")
+# Seconds an app must stay frozen before its memory is pushed to swap (0 = never).
+RECLAIM_AFTER = int(os.environ.get("SAVESTATE_RECLAIM_AFTER", "120"))
+GRACE = 8          # seconds a relaunched app stays awake to open its new window
+# Wait this long after an app's last window leaves your desktop before freezing it,
+# so it can finish closing menus/popups/fullscreen transitions (thawing is instant).
+FREEZE_DELAY = float(os.environ.get("SAVESTATE_FREEZE_DELAY", "2"))
+CHUNK = 256 << 20  # reclaim in 256 MiB steps so a thaw can interrupt it
+BUS_NAME = "local.savestate"
+OBJ_PATH = "/local/savestate"
+
+# app-<id>-<random>.scope | app-<id>@<random>.service | app-flatpak-<id>-<pid>.scope
+APPID_RE = re.compile(
+    r"^app-(?:flatpak-)?(.+?)(?:-[0-9A-Za-z]+\.scope|@[0-9A-Za-z]*\.service|\.scope|\.service)$")
+
+# Desktop components that must never be frozen (as /proc/<pid>/comm, max 15 chars).
+CRITICAL = {c[:15] for c in (
+    "plasmashell", "kwin_wayland", "kwin_wayland_wrapper", "kwin_x11", "Xwayland",
+    "krunner", "kded6", "kded5", "ksmserver", "kglobalacceld", "kglobalaccel5",
+    "kactivitymanagerd", "xdg-desktop-portal", "xdg-desktop-portal-kde",
+    "xdg-desktop-portal-gtk", "pipewire", "pipewire-pulse", "wireplumber",
+    "polkit-kde-authentication-agent-1", "plasma_session", "startplasma-wayland",
+    "ksecretd", "kwalletd6", "kwalletd5", "dbus-daemon", "dbus-broker",
+    "dbus-broker-launch", "org_kde_powerdevil", "kscreen_backend_launcher",
+    "xembedsniproxy", "gmenudbusmenuproxy", "kaccess", "ksplashqml", "systemd",
+    "plasma-xdg-desktop-portal", "kwin_killer_helper", "kded", "ibus-daemon", "fcitx5",
+)}
+
+frozen = {}        # scope name -> {"since": monotonic seconds, "reclaimed": bool}
+pending = {}       # scope name -> when it became fully hidden (waiting FREEZE_DELAY)
+recheck_armed = False
+grace = {}         # app id -> monotonic time its wake-up grace ends
+kept = set()       # scopes you told to keep running with Meta+K (until they close)
+session_bus = None
+# last report from KWin: (pid, on_current, desktops, class, caption, main, kind, fullscreen)
+last_windows = []
+last_current = ""
+warned = set()     # scopes we already logged as "contains a desktop component"
+lock = threading.RLock()
+
+
+def log(*args):
+    print(*args, flush=True)
+
+
+def notify(summary, body):
+    """Small desktop notification (used for the Meta+K toggle)."""
+    try:
+        obj = session_bus.get_object("org.freedesktop.Notifications",
+                                     "/org/freedesktop/Notifications")
+        dbus.Interface(obj, "org.freedesktop.Notifications").Notify(
+            "Desktop Save States", dbus.UInt32(0), "media-playback-pause", summary, body,
+            dbus.Array([], signature="s"), dbus.Dictionary({}, signature="sv"), 3000,
+            ignore_reply=True)
+    except Exception as e:
+        log(f"[warn] notification failed: {e!r}")
+
+
+def mib(n):
+    return f"{n / 1048576:.0f} MiB"
+
+
+def exclusions():
+    try:
+        with open(EXCLUDE_FILE) as f:
+            return [ln.strip().lower() for ln in f
+                    if ln.strip() and not ln.lstrip().startswith("#")]
+    except FileNotFoundError:
+        return []
+
+
+def app_id(name):
+    m = APPID_RE.match(name or "")
+    return m.group(1).lower() if m else None
+
+
+def parse_scope(cgroup_text):
+    """From the text of /proc/<pid>/cgroup, return the app unit directly under
+    our app.slice (e.g. 'app-firefox-1234.scope'), or None if it isn't an app."""
+    marker = f"/user@{UID}.service/app.slice/"
+    for line in cgroup_text.splitlines():
+        if not line.startswith("0::"):
+            continue
+        path = line[3:]
+        i = path.find(marker)
+        if i < 0:
+            return None
+        name = path[i + len(marker):].split("/", 1)[0]
+        if name.startswith(("app-", "run-")) and name.endswith((".scope", ".service")):
+            return name
+        return None
+    return None
+
+
+def scope_of(pid):
+    try:
+        with open(f"/proc/{pid}/cgroup") as f:
+            return parse_scope(f.read())
+    except OSError:
+        return None
+
+
+def cgroup_tail(pid):
+    try:
+        with open(f"/proc/{pid}/cgroup") as f:
+            path = f.read().strip().split("::", 1)[-1]
+        return "/".join(path.rstrip("/").split("/")[-2:])
+    except OSError:
+        return "?"
+
+
+def cg_path(name, fname):
+    return os.path.join(APP_SLICE, name, fname)
+
+
+def cg_read_int(name, fname):
+    try:
+        with open(cg_path(name, fname)) as f:
+            return int(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def is_frozen(name):
+    try:
+        with open(cg_path(name, "cgroup.events")) as f:
+            return "frozen 1" in f.read().splitlines()
+    except OSError:
+        return False
+
+
+def set_frozen(name, on):
+    try:
+        with open(cg_path(name, "cgroup.freeze"), "w") as f:
+            f.write("1" if on else "0")
+        return True
+    except OSError as e:
+        if e.errno != errno.ENOENT:  # ENOENT = app already exited
+            log(f"[warn] could not {'freeze' if on else 'thaw'} {name}: {e}")
+        return False
+
+
+def thaw_ours(reason):
+    with lock:
+        for name in list(frozen):
+            set_frozen(name, False)
+            del frozen[name]
+            log(f"thaw   {name}  ({reason})")
+
+
+def thaw_leftovers():
+    """Crash recovery: nothing in app.slice should be frozen when we start."""
+    try:
+        entries = os.listdir(APP_SLICE)
+    except OSError:
+        return
+    for name in entries:
+        p = cg_path(name, "cgroup.freeze")
+        try:
+            with open(p) as f:
+                if f.read().strip() != "1":
+                    continue
+            with open(p, "w") as f:
+                f.write("0")
+            log(f"thaw   {name}  (left frozen from before)")
+        except OSError:
+            pass
+
+
+def critical_in(name):
+    """Return the name of a desktop component living inside this app's group, if any."""
+    for root, _dirs, _files in os.walk(os.path.join(APP_SLICE, name)):
+        try:
+            with open(os.path.join(root, "cgroup.procs")) as f:
+                pids = f.read().split()
+        except OSError:
+            continue
+        for p in pids:
+            try:
+                with open(f"/proc/{p}/comm") as f:
+                    comm = f.read().strip()
+            except OSError:
+                continue
+            if comm in CRITICAL:
+                return comm
+    return None
+
+
+def normalize(payload):
+    """Accept {"current": name, "windows": [[pid, visible, desktops, class, caption,
+    kind, fullscreen]]}. Older reports (bare [pid, visible] lists, or a bool
+    'main' flag in place of kind) are still understood."""
+    if isinstance(payload, dict):
+        cur, items = str(payload.get("current", "")), payload.get("windows") or []
+    else:
+        cur, items = "", payload or []
+    out = []
+    for item in items:
+        try:
+            pid, vis = int(item[0]), bool(item[1])
+            extra = [str(x) for x in item[2:5]] + ["", "", ""]
+            k = item[5] if len(item) > 5 else "normal"
+            if isinstance(k, bool):
+                k = "normal" if k else "other"
+            kind = str(k) or "normal"
+            full = bool(item[6]) if len(item) > 6 else False
+        except (TypeError, ValueError, IndexError):
+            continue
+        main = kind in ("normal", "dialog")
+        out.append((pid, vis, extra[0], extra[1], extra[2], main, kind, full))
+    return cur, out
+
+
+def apply(windows):
+    global last_windows
+    with lock:
+        last_windows = windows
+        if os.path.exists(PAUSE_FILE):
+            if frozen:
+                thaw_ours("paused")
+            return
+        excl = exclusions()
+        now = time.monotonic()
+        awake = {a for a, t in grace.items() if t > now}
+        kept.intersection_update(n for n in list(kept) if os.path.isdir(os.path.join(APP_SLICE, n)))
+        visible, hidden = set(), set()
+        for pid, on_current, *_ in windows:
+            name = scope_of(pid)
+            if name is None or name in kept or any(x in name.lower() for x in excl):
+                continue
+            (visible if on_current else hidden).add(name)
+        # An app is frozen only if it has windows and none of them is on this desktop.
+        target = set()
+        for n in hidden - visible:
+            if app_id(n) in awake:
+                continue
+            comp = critical_in(n)
+            if comp:
+                if n not in warned:
+                    warned.add(n)
+                    log(f"skip   {n}  (contains {comp}, part of your desktop: never frozen)")
+                continue
+            target.add(n)
+        # Thaw first so the desktop you just switched to comes back instantly.
+        for name in [n for n in frozen if n not in target]:
+            set_frozen(name, False)
+            del frozen[name]
+            log(f"thaw   {name}")
+        for name in [n for n in pending if n not in target]:
+            del pending[name]
+        waiting = False
+        for name in target:
+            if name in frozen:
+                set_frozen(name, True)  # re-assert in case something thawed it
+                continue
+            first = pending.setdefault(name, now)
+            if now - first < FREEZE_DELAY:
+                waiting = True  # give it a moment to close menus/transitions
+                continue
+            del pending[name]
+            if set_frozen(name, True):
+                frozen[name] = {"since": now, "reclaimed": False}
+                log(f"freeze {name}")
+        if waiting:
+            arm_recheck()
+
+
+def arm_recheck():
+    global recheck_armed
+    if not recheck_armed:
+        recheck_armed = True
+        GLib.timeout_add(int(FREEZE_DELAY * 1000) + 100, _recheck)
+
+
+def _recheck():
+    global recheck_armed
+    recheck_armed = False
+    return reapply()
+
+
+def toggle_keep(pid, label=""):
+    name = scope_of(int(pid))
+    label = str(label) or (app_id(name) if name else "") or "this app"
+    if name is None:
+        notify(label, "Not a launched app, so it's never frozen anyway.")
+        return
+    hit = next((x for x in exclusions() if x in name.lower()), None)
+    if hit:
+        notify(label, f'Always kept running (on your never-freeze list as "{hit}").')
+        return
+    with lock:
+        if name in kept:
+            kept.discard(name)
+            msg = "Keep running: OFF. It will freeze when you leave its desktop."
+        else:
+            kept.add(name)
+            msg = "Keep running: ON. It keeps going on other desktops (until you close it)."
+        log(f"keep   {name}  {'on' if name in kept else 'off'}")
+        apply(last_windows)
+    notify(label, msg)
+
+
+def reapply():
+    with lock:
+        apply(last_windows)
+    return GLib.SOURCE_REMOVE
+
+
+def on_unit_new(unit_id, _path=None):
+    """A new app was launched. If another copy of it is frozen, wake that copy
+    briefly: single-window apps hand the new window to the running copy."""
+    name = str(unit_id)
+    a = app_id(name)
+    if not a:
+        return
+    with lock:
+        sleepers = [n for n in frozen if n != name and app_id(n) == a]
+        if not sleepers:
+            return
+        grace[a] = time.monotonic() + GRACE
+        log(f"wake   {', '.join(sleepers)}  (you launched {a} again)")
+        apply(last_windows)
+    GLib.timeout_add_seconds(GRACE + 1, reapply)  # re-freeze if it stayed hidden
+
+
+def reclaim(name):
+    before = cg_read_int(name, "memory.current")
+    done = 0
+    while done < before:
+        with lock:
+            if name not in frozen:  # you switched back: stop pushing it out
+                return
+        try:
+            with open(cg_path(name, "memory.reclaim"), "w") as f:
+                f.write(str(CHUNK))
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.ENOENT):
+                log(f"[warn] reclaim {name}: {e}")
+            break  # EAGAIN = nothing more worth reclaiming
+        done += CHUNK
+    after = cg_read_int(name, "memory.current")
+    with lock:
+        if name in frozen:
+            frozen[name]["reclaimed"] = True
+    log(f"swap   {name}  {mib(before)} -> {mib(after)} in RAM")
+
+
+def reclaimer():
+    try:  # run memory pushing at low priority so it never competes with you
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+    except OSError:
+        pass
+    while True:
+        time.sleep(10)
+        if RECLAIM_AFTER <= 0:
+            continue
+        now = time.monotonic()
+        with lock:
+            due = [n for n, s in frozen.items()
+                   if not s["reclaimed"] and now - s["since"] >= RECLAIM_AFTER]
+        for n in due:
+            reclaim(n)
+
+
+def short(s, n=34):
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def explain():
+    """Human-readable reason for every app's state (for `savestate why`)."""
+    with lock:
+        wins, cur = list(last_windows), last_current
+        now = time.monotonic()
+        awake = {a for a, t in grace.items() if t > now}
+    excl = exclusions()
+    paused = os.path.exists(PAUSE_FILE)
+    groups = {}
+    for pid, vis, desks, cls, cap, main, kind, full in wins:
+        name = scope_of(pid)
+        g = groups.setdefault(name or f"pid:{pid}", {"scope": name, "pid": pid, "wins": []})
+        tag = cls if kind == "normal" else f"{cls} {kind}"
+        if full:
+            tag += " fullscreen"
+        g["wins"].append((vis, desks, tag, cap, main))
+    rows = []
+    for key, g in groups.items():
+        name = g["scope"]
+        mains = [w for w in g["wins"] if w[4]]
+        if name is None and not mains:
+            continue  # desktop parts (panels, wallpaper): not apps, never frozen
+        if name is None:
+            label, state = (g["wins"][0][2] or key), "running"
+            why = f"not started as an app (lives in {cgroup_tail(g['pid'])})"
+        else:
+            label = app_id(name) or name
+            state = "FROZEN" if is_frozen(name) else "running"
+            hit = next((x for x in excl if x in name.lower()), None)
+            comp = critical_in(name)
+            if hit:
+                why = f'on never-freeze list ("{hit}")'
+            elif name in kept:
+                why = "kept running (Meta+K)"
+            elif comp:
+                why = f"contains {comp} (desktop part!)"
+            elif any(v and d == "All desktops" for v, d, _, _, m in g["wins"] if m):
+                why = "pinned to all desktops"
+            elif any(v for v, _, _, _, m in g["wins"] if m):
+                why = "has a window on this desktop"
+            elif any(v for v, _, _, _, m in g["wins"] if not m):
+                why = "has a menu/popup/overlay on screen"
+            elif name in pending:
+                why = "freezing in a moment"
+            elif app_id(name) in awake:
+                why = "just relaunched, awake for a few seconds"
+            elif paused:
+                why = "savestate is paused"
+            else:
+                why = "all its windows are on other desktops"
+        shown = mains + [w for w in g["wins"] if not w[4] and w[0]]  # + on-screen extras
+        where = "; ".join(f"{d or '?'}: [{c}] {short(t)}" for _, d, c, t, _ in shown) or "(popups only)"
+        rows.append((state != "FROZEN", label.lower(), label, state, why, where))
+    rows.sort()
+    out = [f"You're on: {cur or '?'}" + ("    (savestate is PAUSED)" if paused else ""), ""]
+    out.append(f"{'APP':<26} {'STATE':<8} {'WHY':<44} WINDOWS (desktop: [class] title)")
+    for *_, label, state, why, where in rows:
+        out.append(f"{short(label, 26):<26} {state:<8} {why:<44} {where}")
+    if not rows:
+        out.append("(no window report from KWin yet: switch desktops once)")
+    return "\n".join(out)
+
+
+class SaveState(dbus.service.Object):
+    @dbus.service.method(BUS_NAME)
+    def Update(self, payload):
+        global last_current
+        try:
+            cur, wins = normalize(json.loads(str(payload)))
+            with lock:
+                last_current = cur
+                apply(wins)
+        except Exception as e:  # never let a bad message kill the daemon
+            log(f"[error] {e!r}")
+
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def Status(self):
+        now = time.monotonic()
+        with lock:
+            return json.dumps({n: {"frozen_for_s": int(now - s["since"]),
+                                   "swapped": s["reclaimed"]}
+                               for n, s in frozen.items()})
+
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def Explain(self):
+        return explain()
+
+    @dbus.service.method(BUS_NAME)
+    def ToggleKeep(self, pid, label=""):
+        try:
+            toggle_keep(pid, label)
+        except Exception as e:
+            log(f"[error] {e!r}")
+
+    @dbus.service.method(BUS_NAME)
+    def ThawAll(self):
+        thaw_ours("requested")
+
+
+def first_run():
+    """Give a new user the default never-freeze list."""
+    if not os.path.exists(EXCLUDE_FILE):
+        try:
+            os.makedirs(CONF_DIR, exist_ok=True)
+            shutil.copyfile(os.path.join(DATA_DIR, "never-freeze.txt"), EXCLUDE_FILE)
+            log(f"created {EXCLUDE_FILE}")
+        except OSError as e:
+            log(f"[warn] couldn't create {EXCLUDE_FILE}: {e}")
+
+
+def main():
+    if not os.path.isdir(APP_SLICE):
+        log(f"[fatal] {APP_SLICE} not found")
+        sys.exit(1)
+    first_run()
+    thaw_leftovers()
+    global session_bus
+    DBusGMainLoop(set_as_default=True)
+    bus = session_bus = dbus.SessionBus()
+    name = dbus.service.BusName(BUS_NAME, bus, do_not_queue=True)  # noqa: F841
+    SaveState(bus, OBJ_PATH)
+    try:  # hear about every app launch from the systemd user manager
+        mgr = bus.get_object("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
+        dbus.Interface(mgr, "org.freedesktop.systemd1.Manager").Subscribe()
+        bus.add_signal_receiver(on_unit_new, signal_name="UnitNew",
+                                dbus_interface="org.freedesktop.systemd1.Manager")
+    except dbus.DBusException as e:
+        log(f"[warn] can't watch app launches ({e}); relaunch wake-up disabled")
+    threading.Thread(target=reclaimer, daemon=True).start()
+    loop = GLib.MainLoop()
+
+    def stop():
+        thaw_ours("shutting down")
+        loop.quit()
+        return GLib.SOURCE_REMOVE
+
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, stop)
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, stop)
+    log(f"desktop-savestate running (swap frozen apps after {RECLAIM_AFTER}s)")
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

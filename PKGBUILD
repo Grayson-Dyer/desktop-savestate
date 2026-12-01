@@ -1,0 +1,27 @@
+# Maintainer: Grayson Dyer <https://github.com/Grayson-Dyer>
+pkgname=desktop-savestate
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Freeze apps on KDE Plasma virtual desktops you aren't using; resume them exactly where they were"
+arch=('any')
+url="https://github.com/Grayson-Dyer/desktop-savestate"
+license=('MIT')
+depends=('python' 'python-dbus' 'python-gobject' 'systemd' 'kwin')
+optdepends=('libnotify: heads-up when a desktop has no Floorp copy yet'
+            'floorp: one browser copy per desktop (savestate floorp-setup)'
+            'kservice: refresh the app menu after Floorp setup (kbuildsycoca6)'
+            'xdg-utils: only for "savestate migrate" from the old script install'
+            'kconfig: only for "savestate migrate" from the old script install')
+install=desktop-savestate.install
+# Built straight from this folder: clone the repo, then run makepkg -si (or paru -Bi .)
+source=()
+
+check() {
+  cd "$startdir"
+  python3 tests/test_daemon.py > /dev/null
+}
+
+package() {
+  cd "$startdir"
+  make DESTDIR="$pkgdir" PREFIX=/usr install
+}

@@ -1,0 +1,292 @@
+.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.0.0" "User Commands"
+.SH NAME
+savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
+.SH SYNOPSIS
+.B savestate
+.RI [ command ]
+.PP
+Shortcut: \fBMeta+K\fR on any window toggles \(lqkeep this app running\(rq.
+.SH DESCRIPTION
+\fBDesktop Save States\fR turns every KDE Plasma virtual desktop into a save slot.
+When you switch away from a desktop, the apps on it are paused after a short delay:
+they use no CPU and do no GPU work, and they stay exactly where they were (mid\-video,
+mid\-game, cursor in place). When you switch back they continue from that exact
+moment, instantly. Apps that stay paused for a while also have their memory moved into
+compressed swap, so they stop taking up RAM.
+.PP
+Everything runs natively; there is no virtual machine and no performance cost for the
+apps you are using. Pausing uses the Linux cgroup v2 freezer, the same mechanism as
+\fBsystemctl \-\-user freeze\fR. It never kills or restarts anything.
+.PP
+It has three parts:
+.IP \(bu 2
+a KWin script that reports which windows are on which desktop,
+.IP \(bu 2
+a small background service (\fBdesktop\-savestate.service\fR, a systemd user service)
+that freezes and unfreezes apps,
+.IP \(bu 2
+the \fBsavestate\fR command, to see and control what it does.
+.PP
+It starts automatically every time you log in.
+.SH WHAT GETS FROZEN
+An app is frozen only when \fBall\fR of these are true:
+.IP 1. 4
+It has at least one window.
+.IP 2. 4
+None of its windows (including menus, popups and overlays) is on the desktop you are
+on, and none is pinned to all desktops.
+.IP 3. 4
+It is not on your never\-freeze list (\fBsavestate exclude\fR) and you have not
+pressed \fBMeta+K\fR on it.
+.IP 4. 4
+It is not part of the desktop itself (Plasma shell, KWin, Xwayland, audio, portals and
+similar are always protected, even if one was started from inside an app).
+.IP 5. 4
+You have been away from its desktop longer than the freeze delay (2 seconds by default),
+so quickly flicking between desktops never freezes anything.
+.PP
+Everything else keeps running normally. Background programs with no window (system
+services, tray\-only apps, autostart scripts) are never frozen.
+.PP
+Freezing works per \fIapp\fR, not per window: a program and everything it started
+count as one. A script started from a terminal belongs to that terminal; Minecraft
+belongs to the launcher that started it. If one program has windows on several desktops
+(one Floorp, VS Code or Obsidian with windows on Desktop 1 and 2) it keeps running while
+you are on any of them. See \fBFLOORP\fR for giving each desktop its own browser.
+.SH COMMANDS
+.TP
+.B savestate
+.TQ
+.B savestate status
+Show whether it is running, which apps are frozen, and how much memory each one has in
+RAM and in swap.
+.TP
+.B savestate why
+Explain, for every app with a window, whether it is frozen and why (has a window on
+this desktop, pinned to all desktops, on the never\-freeze list, kept running with
+Meta+K, freezing in a moment, and so on), with each window's desktop and title. Start
+here whenever something behaves unexpectedly.
+.TP
+.B savestate pause
+Unfreeze everything and stop freezing until \fBsavestate resume\fR. Useful for a gaming
+or hosting session. Survives logout.
+.TP
+.B savestate resume
+Turn freezing back on. Takes effect the next time you switch desktops.
+.TP
+.B savestate thaw\-all
+Emergency button: unfreeze every app immediately, even if the service is not running.
+Things re\-freeze normally the next time you switch desktops.
+.TP
+.B savestate exclude
+Edit the never\-freeze list in your editor (\fB$EDITOR\fR, default \fBnano\fR). One word
+per line; an app is protected if its name contains that word (case does not matter).
+See the names with \fBsavestate why\fR or \fBsystemctl \-\-user list\-units \-\-type=scope\fR.
+.TP
+.B savestate settings
+Edit the timing settings (see \fBSETTINGS\fR); the service restarts when you save.
+.TP
+.B savestate log
+Watch what it does, live: every freeze, thaw, swap and wake\-up.
+.TP
+.B savestate start
+Start it right now in the current session and report whether the service and the
+KWin script are running. Normally not needed: it starts at every login.
+.TP
+.B savestate floorp\-setup
+Give each virtual desktop its own copy of Floorp. See \fBFLOORP\fR.
+.TP
+.B savestate floorp\-undo
+Go back to one shared Floorp. The copies stay on disk until you delete them.
+.TP
+.B savestate migrate
+One\-time switch from the old \fIinstall\-desktop\-savestate.sh\fR home\-folder install to
+this package. Removes the old files (keeps your settings and Floorp copies), restores
+your default browser, and starts the package version. Run it as
+\fB/usr/bin/savestate migrate\fR, because the old copy in \fI~/.local/bin\fR would
+otherwise run instead.
+.TP
+.B savestate version
+Show the version.
+.TP
+.B savestate help
+Short command summary.
+.SH KEYBOARD SHORTCUT
+.TP
+.B Meta+K
+Toggle \(lqkeep running\(rq for the app whose window is focused. A notification says
+\(lqKeep running: ON\(rq or \(lqOFF\(rq. While on, the app keeps running on other
+desktops. It resets when you close the app, so the next launch is back to normal.
+Change the key in System Settings \(-> Shortcuts \(-> KWin \(->
+\(lqDesktop Save States: keep this app running\(rq.
+.SH FLOORP
+One Floorp program normally runs every Floorp window on every desktop, so it cannot be
+paused on one desktop and running on another. \fBsavestate floorp\-setup\fR fixes that by
+giving each desktop its own Floorp profile, each a separate program:
+.IP \(bu 2
+Desktop 1 keeps your original profile. Desktops 2 to 4 (or as many desktops as you have)
+get exact copies made from one snapshot: tabs, extensions, settings, saved passwords and
+website cookies, so you are usually still logged in to sites.
+.IP \(bu 2
+Only the Mozilla account (Sync) sign\-in is removed from the copies, because identical
+copies signed in to Sync would clash. Sign in again in each copy if you use Sync.
+.IP \(bu 2
+From then on the copies are independent (a bookmark added on Desktop 3 stays there unless
+Sync is on).
+.IP \(bu 2
+Your normal Floorp icon, and links clicked in other apps, open the Floorp of the desktop
+you are on.
+.IP \(bu 2
+Making copies needs Floorp completely closed (\fBsavestate pause\fR, then quit Floorp with
+Ctrl+Shift+Q). Run it again after adding desktops; existing copies are never touched.
+.IP \(bu 2
+The copies live in your Floorp folder under \fIsavestate\-profiles/\fR and take about as
+much disk space as your profile each. The setup shows the size and free space first.
+.SH APPS THAT RUN ONLY ONE COPY
+Browsers, VS Code, Obsidian, System Settings and many others hand new windows to their
+running copy. If that copy is frozen on another desktop and you launch the app again, it
+is woken for a few seconds so the new window opens on the desktop you are on, then
+follows the normal rules again.
+.SH GAMES
+.IP \(bu 2
+Steam is on the never\-freeze list, and games started by Steam run inside Steam, so
+Steam games are \fBnot\fR frozen by default. To freeze a single\-player game on purpose,
+set its Steam launch options to:
+.RS 6
+.EX
+systemd\-run \-\-user \-\-scope \-\-slice=app.slice \-\-collect \-\-quiet %command%
+.EE
+.RE
+.IP \(bu 2
+Multiplayer games, voice calls and anything online go silent while frozen. Short trips
+(a few seconds) usually just cause a moment of lag; longer ones usually disconnect you
+(many servers give up after 15 to 30 seconds). The game does not crash; it reacts as if
+your internet dropped. Leave the launch option off multiplayer games, or use Meta+K.
+.IP \(bu 2
+Wayland itself pauses many games whose window is on a desktop you are not looking at
+(they wait for a frame that is never drawn). That happens with or without Desktop Save
+States; \fBsavestate pause\fR does not change it. Turning VSync off in a game makes it keep
+running in the background.
+.IP \(bu 2
+A frozen game keeps its video memory (VRAM). Freezing several large games at once can
+fill the GPU's memory.
+.SH CALLS, SCRIPTS AND SERVERS
+.IP \(bu 2
+Vesktop/Discord is on the never\-freeze list, so calls never drop. Discord running in a
+browser tab would freeze with the browser.
+.IP \(bu 2
+Konsole is on the never\-freeze list, so anything started from Konsole keeps running.
+Other terminals (Alacritty, \&...) freeze with everything started from them; press Meta+K
+on the terminal, or add it with \fBsavestate exclude\fR.
+.IP \(bu 2
+To run a server (for example Minecraft) that must never freeze, run it as a background
+service with no window:
+.RS 6
+.EX
+systemd\-run \-\-user \-\-unit=minecraft \-\-working\-directory=$HOME/mcserver \e
+    java \-Xmx6G \-jar server.jar nogui
+systemctl \-\-user stop minecraft          # stop it
+journalctl \-\-user \-u minecraft \-f        # see its console
+.EE
+.RE
+.SH MEMORY
+After an app has been frozen for \fBSAVESTATE_RECLAIM_AFTER\fR seconds (120 by default),
+its memory is moved to swap at low priority; with CachyOS's zram that means compressed
+RAM, typically freeing a half to two thirds of it. Coming back right after that can hitch
+for a moment while the memory loads back in. \fBsavestate\fR shows each frozen app's memory
+in RAM and in swap.
+.SH SURVIVING A REBOOT OR POWER\-OFF
+Frozen apps live in memory, so a normal shutdown or reboot ends them like any other app.
+To keep everything, every desktop and every frozen app, across a power\-off, hibernate
+instead: \fBsystemctl hibernate\fR (or Hibernate in the power menu). This needs a disk swap
+partition or file at least about as large as your RAM in use.
+.SH SETTINGS
+\fI~/.config/desktop\-savestate/settings.conf\fR (edit with \fBsavestate settings\fR):
+.TP
+.B SAVESTATE_FREEZE_DELAY=2
+Seconds after an app's last window leaves your desktop before it is frozen. Gives apps
+time to close menus and fullscreen transitions. Unfreezing is always instant.
+.TP
+.B SAVESTATE_RECLAIM_AFTER=120
+Seconds an app stays frozen before its memory moves to swap. 0 turns this off.
+.SH FILES
+.TP
+.I ~/.config/desktop\-savestate/never\-freeze.txt
+Your never\-freeze list (created from the default on first start).
+.TP
+.I ~/.config/desktop\-savestate/settings.conf
+Your timing settings.
+.TP
+.I ~/.config/desktop\-savestate/paused
+Exists while freezing is paused.
+.TP
+.I ~/.config/desktop\-savestate/floorp.conf
+Per\-desktop Floorp configuration (written by \fBfloorp\-setup\fR).
+.TP
+.I ~/.local/share/desktop\-savestate/floorp\-launch
+Launcher behind your Floorp icon after \fBfloorp\-setup\fR; falls back to plain Floorp if
+this package is removed.
+.TP
+.I /usr/share/desktop\-savestate/
+Default never\-freeze list and settings template.
+.TP
+.I /usr/lib/desktop\-savestate/
+The background service and the Floorp setup helper.
+.TP
+.I /usr/share/kwin/scripts/desktop\-savestate/
+The KWin script (enabled by default; listed in System Settings \(-> Window Management
+\(-> KWin Scripts).
+.TP
+.I /usr/lib/systemd/user/desktop\-savestate.service
+The user service; enabled for every user at install.
+.SH INSTALL, UPDATE, REMOVE
+.EX
+git clone https://github.com/Grayson\-Dyer/desktop\-savestate
+cd desktop\-savestate
+makepkg \-si                    # or: paru \-Bi .
+.EE
+.PP
+Update: \fBgit pull\fR in that folder, then \fBmakepkg \-si\fR again. Running apps are
+unfrozen and the new version starts immediately.
+.PP
+Remove: \fBsudo pacman \-Rns desktop\-savestate\fR. Everything is unfrozen and stopped
+first. Your settings and Floorp copies stay in your home folder; your Floorp icon and
+links keep working. Run \fBsavestate floorp\-undo\fR before removing if you want Floorp
+fully back to how it was.
+.PP
+Check the package: \fBpacman \-Qi desktop\-savestate\fR, list its files:
+\fBpacman \-Ql desktop\-savestate\fR.
+.SH TROUBLESHOOTING
+.TP
+An app froze when you did not expect it, or did not freeze when you expected it
+Run \fBsavestate why\fR on the desktop where it happens; the WHY column says exactly which
+rule applies.
+.TP
+Something looks stuck
+\fBsavestate thaw\-all\fR unfreezes everything. \fBsavestate pause\fR turns freezing off
+until you resume.
+.TP
+A frozen image of a window shows on every desktop
+Run \fBsavestate pause\fR. Then run \fBsavestate why\fR and
+\fBbusctl \-\-user call org.kde.KWin /KWin org.kde.KWin queryWindowInfo\fR (click the
+image) and report both.
+.TP
+Nothing freezes at all
+\fBsavestate start\fR shows whether the service and the KWin script are running.
+\fBsavestate log\fR shows what it is doing.
+.TP
+"Old home\-folder install found"
+Run \fB/usr/bin/savestate migrate\fR once.
+.SH SAFETY
+Nothing is ever killed. Whenever the service stops (logout, update, removal, crash),
+everything it froze is unfrozen. Parts of the desktop are never frozen. A frozen app's
+state lives only in memory; save important work as usual.
+.SH SEE ALSO
+.BR systemctl (1),
+.BR journalctl (1),
+.BR systemd.resource\-control (5),
+.BR systemd\-run (1)
+.SH BUGS
+Report problems at https://github.com/Grayson\-Dyer/desktop\-savestate/issues
+.SH AUTHOR
+Grayson Dyer.
