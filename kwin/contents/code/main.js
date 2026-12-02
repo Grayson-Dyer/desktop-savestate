@@ -90,6 +90,11 @@ function applyPlacement(w, answer) {
         restoring = false;
         return;
     }
+    if (answer === "wait") {        // its title doesn't say which window it is yet:
+        const id = winId(w);        // that ask doesn't count, ask again on the next title
+        asked[id] = Math.max(0, (asked[id] || 1) - 1);
+        return;
+    }
     if (!answer || typeof answer !== "string") return;   // "" = leave it where it is
     try {
         if (answer === "all") {

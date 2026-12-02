@@ -121,6 +121,40 @@ stop_kwin; start_kwin; write_layout; start_service
 upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
 ok '[ "$(place 201 code api {n5})" = d2 ]' "same layout at a fresh login: restored"
 stop_service
+# 14. Per-desktop Floorp: after login every profile that was open is opened once,
+#     Desktop 1's included. Right away when Plasma isn't going to launch Floorp...
+FR=$T/fr; mkdir -p $FR/main $FR/savestate-profiles/desktop-2 $T/state
+printf "FLOORP_CMD=(floorp)\nFLOORP_ROOT='%s'\nFLOORP_MAIN_NAME='main'\nFLOORP_MAIN_DIR='%s/main'\n" "$FR" "$FR" \
+  > $HOME/.config/desktop-savestate/floorp.conf
+printf '#!/bin/sh\necho "$SAVESTATE_FLOORP_DESKTOP" >> %s/launched\n' "$T" > $T/fake-launcher; chmod +x $T/fake-launcher
+export SAVESTATE_FLOORP_LAUNCHER=$T/fake-launcher XDG_STATE_HOME=$T/state
+write_floorp_layout() { printf '{"session_end": 1, "desktops": %s, "windows": [%s, %s, %s]}' "$D" \
+  '{"cls": "floorp", "title": "Video - YouTube — Ablaze Floorp", "desktops": ["d1"], "all": false, "floorp": null, "removed_at": null, "order": 1}' \
+  '{"cls": "floorp", "title": "Docs — Ablaze Floorp", "desktops": ["d2"], "all": false, "floorp": null, "removed_at": null, "order": 2}' \
+  '{"cls": "floorp", "title": "Music", "desktops": ["d2"], "all": false, "floorp": 2, "removed_at": null, "order": 3}' > $LAYOUT; }
+printf '[0]\nappId=org.kde.dolphin.desktop\n' > $T/state/plasmasessionrestorestaterc
+: > $T/launched
+stop_kwin; start_kwin; write_floorp_layout; start_service
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
+sleep 3
+ok '[ "$(sort $T/launched | tr "\n" " ")" = "1 2 " ]' "Plasma won't launch Floorp: every profile opened right away"
+#     a window still showing just the app name waits; its real title says where it goes
+ok '[ "$(place 301 floorp "Ablaze Floorp" {p1})" = wait ]' "placeholder title: waits"
+ok '[ "$(place 301 floorp "Docs — Ablaze Floorp" {p1})" = d2 ]' "real title: straight to its desktop"
+stop_service
+#     ...and when Plasma launches Floorp, that gets Desktop 1's; the copy opens alongside
+printf '[0]\nappId=floorp.desktop\n' > $T/state/plasmasessionrestorestaterc
+: > $T/launched
+stop_kwin; start_kwin; write_floorp_layout; start_service
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
+sleep 1.5
+ok '[ ! -s $T/launched ]' "Plasma will launch Floorp: the service leaves it to Plasma"
+ok '[ "$(call FloorpRestoreNext | tr -d " ")" = 1 ]' "Plasma's launch is handed Desktop 1's Floorp"
+sleep 3
+ok '[ "$(cat $T/launched)" = 2 ]' "the copy is opened alongside"
+ok 'grep -q "restore Floorp for desktop 1 (your own profile)" $T/log' "logged what it reopened"
+stop_service
+unset SAVESTATE_FLOORP_LAUNCHER
 
 ok '! grep -qE "Traceback|\[error\]" $T/log' "no errors in the service log"
 stop_kwin

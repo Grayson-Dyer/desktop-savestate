@@ -58,7 +58,11 @@ launch CUR=id4 CLAIM= -- >/dev/null; launch CUR=id2 CLAIM= -- >/dev/null
 ok 'grep -q "page\", 1)" $T/savestate-profiles/desktop-4/user.js && [ "$(lines $T/savestate-profiles/desktop-4/user.js)" = 1 ]' \
    "your own startup page wins"
 ok '[ "$(lines $T/savestate-profiles/desktop-2/user.js)" = 1 ]' "never added twice"
-# 7. A copy that doesn't exist yet falls back to your main profile
+# 7. After login Desktop 1's own profile is reopened too: in the background, settings untouched
+out=$(launch CUR=id3 CLAIM=1 --)
+ok '[[ "$out" == *"-P main"* && "$out" == token=none* ]] && [ ! -e $T/main/user.js ]' \
+   "Desktop 1's Floorp reopened after login: background, your settings untouched"
+# 8. A copy that doesn't exist yet falls back to your main profile
 mv "$T/savestate-profiles/desktop-3" "$T/gone"
 out=$(launch CUR=id3 CLAIM= --)
 ok '[[ "$out" == *"-P main"* ]]' "missing copy: opens your main profile"

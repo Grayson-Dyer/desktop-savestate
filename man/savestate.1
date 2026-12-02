@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.1.3" "User Commands"
+.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.1.4" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -153,6 +153,13 @@ Ctrl+Shift+Q). Run it again after adding desktops; existing copies are never tou
 .IP \(bu 2
 The copies live in your Floorp folder under \fIsavestate\-profiles/\fR and take about as
 much disk space as your profile each. The setup shows the size and free space first.
+.IP \(bu 2
+Plasma's older session restore would start every Floorp copy as your Desktop 1 profile
+at login (Firefox\-based browsers do not tell it which profile they run), leaving extra
+Desktop 1 windows. So the setup also puts \fBfloorp\fR on Plasma's Ignored applications
+(System Settings \(-> Session \(-> Desktop Session); Floorp still closes normally at
+logout, and Desktop Save States reopens every desktop's Floorp (see \fBRESTORING AFTER A
+RESTART\fR). \fBsavestate floorp\-undo\fR takes it off the list again.
 .SH APPS THAT RUN ONLY ONE COPY
 Browsers, VS Code, Obsidian, System Settings and many others hand new windows to their
 running copy. If that copy is frozen on another desktop and you launch the app again, it
@@ -254,17 +261,20 @@ It remembers which desktop every window is on (including windows pinned to all
 desktops), in \fI~/.config/desktop\-savestate/layout.json\fR.
 .IP \(bu 2
 For a minute and a half after you log in, every window Plasma reopens is moved back to
-the desktop it was on. Windows are matched by app and title; if an app reopens several
-windows with generic titles they are placed in their old order, and corrected as soon
-as each window shows its real title. The usual freezing then pauses whatever is not on
-your desktop. This only happens right after a login: when the service starts later (an
+the desktop it was on. Windows are matched by app and title. A window that shows only
+the app's name (a browser before its page is back) waits for its real title; windows
+that still can't be told apart are placed in their old order and corrected as soon as
+each shows its real title. The usual freezing then pauses whatever is not on your
+desktop. This only happens right after a login: when the service starts later (an
 update, \fBsavestate start\fR), windows stay where they are.
 .IP \(bu 2
-Per\-desktop Floorp copies that were open come back too, each on its own desktop and
-in the background, so none of them pulls you to its desktop. Copies always reopen their
-windows and tabs (a line in each copy's \fIuser.js\fR; set your own
-\fBbrowser.startup.page\fR there to change it). Desktop 1 uses your original profile:
-turn on \(lqOpen previous windows and tabs\(rq in its settings to get its tabs back too.
+With per\-desktop Floorp, every Floorp that was open comes back once, Desktop 1's
+included, each on its own desktop and in the background, so none of them pulls you to
+its desktop. Plasma launches Floorp once and the others open alongside it; if Plasma is
+not going to, the service opens them all. Copies always reopen their windows and tabs (a
+line in each copy's \fIuser.js\fR; set your own \fBbrowser.startup.page\fR there to
+change it). Desktop 1 uses your original profile: turn on \(lqOpen previous windows and
+tabs\(rq in its settings if its tabs don't come back.
 .IP \(bu 2
 When you log out, restart or shut down, everything is unfrozen first so apps can save
 their state and close normally, and the layout is saved.
@@ -296,7 +306,7 @@ Seconds an app stays frozen before its memory moves to swap. 0 turns this off.
 .TP
 .B SAVESTATE_RESTORE_LAYOUT=1
 Desktop memory: put reopened windows back on their desktops after a restart, and
-reopen per\-desktop Floorp copies. 0 turns this off.
+reopen every desktop's Floorp. 0 turns this off.
 .SH FILES
 .TP
 .I ~/.config/desktop\-savestate/never\-freeze.txt
@@ -317,6 +327,10 @@ Per\-desktop Floorp configuration (written by \fBfloorp\-setup\fR).
 .I ~/.local/share/desktop\-savestate/floorp\-launch
 Launcher behind your Floorp icon after \fBfloorp\-setup\fR; falls back to plain Floorp if
 this package is removed.
+.TP
+.I ~/.config/desktop\-savestate/plasma\-ignores\-floorp
+Present while \fBfloorp\-setup\fR has put \fBfloorp\fR on Plasma's Ignored applications;
+\fBfloorp\-undo\fR takes it off again.
 .TP
 .I /usr/share/desktop\-savestate/
 Default never\-freeze list and settings template.
@@ -343,7 +357,7 @@ unfrozen and the new version starts immediately.
 Remove: \fBsudo pacman \-Rns desktop\-savestate\fR. Everything is unfrozen and stopped
 first. Your settings and Floorp copies stay in your home folder; your Floorp icon and
 links keep working. Run \fBsavestate floorp\-undo\fR before removing if you want Floorp
-fully back to how it was.
+fully back to how it was (one profile, and back in Plasma's own session restore).
 .PP
 Check the package: \fBpacman \-Qi desktop\-savestate\fR, list its files:
 \fBpacman \-Ql desktop\-savestate\fR.
@@ -371,6 +385,12 @@ Run \fBsavestate doctor\fR: its \(lqrestore at login\(rq line says what happened
 the log at the end shows a \(lqplace\(rq line for every window it moved). Also check that
 Plasma reopens apps at login (see \fBRESTORING AFTER A RESTART\fR) and that
 \fBsavestate layout\fR lists your windows before you restart.
+.TP
+Extra Floorp windows after login that belong to Desktop 1's Floorp
+Plasma restarted the Floorp copies without their profiles. \fBsavestate doctor\fR shows
+it on the \(lqFloorp at login\(rq line; \fBsavestate start\fR fixes the setting. Close
+the extra windows before you next log out, or Floorp reopens them as part of Desktop 1's
+session.
 .TP
 "Old home\-folder install found"
 Run \fB/usr/bin/savestate migrate\fR once.

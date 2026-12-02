@@ -4,7 +4,8 @@ savestate-floorp-setup: give every virtual desktop its own copy of your Floorp.
 
   savestate floorp-setup   copy your current Floorp profile for Desktops 2..N
   savestate floorp-undo    go back to one shared Floorp (copies are kept on disk)
-  (--relink: only rewrite the Floorp menu entries, used by "savestate migrate")
+  (--relink: only rewrite the Floorp menu entries and Plasma's Ignored applications;
+   used by "savestate start", "savestate migrate" and package updates)
 
 Desktop 1 keeps your original profile. Desktops 2..N get exact copies (tabs,
 extensions, settings, saved passwords, cookies) made from one snapshot. Only the
@@ -17,6 +18,7 @@ import fcntl
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +39,8 @@ CONF_DIR = os.path.join(HOME, ".config/desktop-savestate")
 CONF = os.path.join(CONF_DIR, "floorp.conf")
 APPS = os.path.join(HOME, ".local/share/applications")
 MARK = "X-DesktopSaveState=true"
+# Present while "floorp" is on Plasma's Ignored applications because we put it there
+PLASMA_MARK = os.path.join(CONF_DIR, "plasma-ignores-floorp")
 DESKTOP_DIRS = os.environ.get("SAVESTATE_DESKTOP_DIRS", ":".join([
     "/usr/share/applications", "/usr/local/share/applications",
     os.path.join(HOME, ".local/share/flatpak/exports/share/applications"),
@@ -214,6 +218,12 @@ def rewrite_exec(value):
     return " ".join([LAUNCH] + args)
 
 
+def refresh_menus():
+    """Let Plasma pick up changed menu entries."""
+    if shutil.which("kbuildsycoca6"):
+        subprocess.run(["kbuildsycoca6"], capture_output=True)
+
+
 def override_launchers():
     """Make the normal Floorp icon/menu entry (and links) open the current desktop's profile."""
     os.makedirs(APPS, exist_ok=True)
@@ -247,7 +257,7 @@ def override_launchers():
             with open(dst, "w", encoding="utf-8") as f:
                 f.write("\n".join(out) + "\n")
             done.append(base)
-    subprocess.run(["kbuildsycoca6"], capture_output=True)
+    refresh_menus()
     return done
 
 
@@ -318,9 +328,51 @@ def setup():
         ok(f"Floorp icon now opens the current desktop's Floorp ({', '.join(launchers)})")
     else:
         say("! Couldn't find Floorp's menu entry; launch it with: savestate-floorp")
+    plasma_ignore_floorp(True)
     say("")
     say(f"Done: Desktop 1 = your profile, Desktops 2-{want} = copies.")
     say("In each copy, sign in to your Mozilla account again if you use Sync.")
+
+
+def plasma_ignored_apps():
+    """Plasma's Ignored applications (System Settings > Session > Desktop Session)."""
+    r = subprocess.run(["kreadconfig6", "--file", "ksmserverrc", "--group", "General",
+                        "--key", "excludeApps"], capture_output=True, text=True)
+    return [a for a in re.split(r"[,:]", r.stdout.strip()) if a]
+
+
+def set_plasma_ignored_apps(apps):
+    subprocess.run(["kwriteconfig6", "--file", "ksmserverrc", "--group", "General",
+                    "--key", "excludeApps", ",".join(apps)], check=True)
+
+
+def plasma_ignore_floorp(on):
+    """Keep Floorp out of Plasma's old-style session restore (or put it back).
+
+    That restore restarts every running Floorp without its profile, so each copy
+    comes back as an extra window of Desktop 1's Floorp. With "floorp" on Plasma's
+    Ignored applications it still closes Floorp properly at logout but doesn't
+    restart it. Plasma's Wayland restore, which goes through Floorp's menu entry
+    (it would need "floorp.desktop" on the list), still launches Floorp once, and
+    Desktop Save States opens every desktop's copy from there."""
+    if not shutil.which("kwriteconfig6"):
+        if on:
+            say("! Add 'floorp' to System Settings > Session > Desktop Session > Ignored "
+                "applications, or Plasma reopens Floorp copies as extra Desktop 1 windows")
+        return
+    apps = plasma_ignored_apps()
+    listed = any(a.lower() == "floorp" for a in apps)
+    if on and not listed:
+        set_plasma_ignored_apps(apps + ["floorp"])
+        with open(PLASMA_MARK, "w") as f:
+            f.write("Desktop Save States put 'floorp' on Plasma's Ignored applications;\n"
+                    "'savestate floorp-undo' takes it off again.\n")
+        ok("Plasma's own session restore leaves Floorp to Desktop Save States")
+    elif not on and os.path.exists(PLASMA_MARK):
+        if listed:
+            set_plasma_ignored_apps([a for a in apps if a.lower() != "floorp"])
+        os.remove(PLASMA_MARK)
+        ok("Plasma's own session restore reopens Floorp again")
 
 
 def relink():
@@ -329,6 +381,7 @@ def relink():
         die("Per-desktop Floorp isn't set up. Run: savestate floorp-setup")
     launchers = override_launchers()
     ok(f"Floorp menu entries point at the per-desktop launcher ({', '.join(launchers) or 'none found'})")
+    plasma_ignore_floorp(True)
 
 
 def undo():
@@ -355,7 +408,8 @@ def undo():
         os.remove(LAUNCH)
     except FileNotFoundError:
         pass
-    subprocess.run(["kbuildsycoca6"], capture_output=True)
+    plasma_ignore_floorp(False)
+    refresh_menus()
     ok("Back to one shared Floorp: the Floorp icon opens your normal profile again")
     if restored:
         say(f"  (put back your own customized {', '.join(restored)})")

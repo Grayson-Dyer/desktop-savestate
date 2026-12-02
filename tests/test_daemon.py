@@ -247,9 +247,17 @@ assert "Putting reopened windows back" in d.explain()
 upd2("Desktop 1", [])                                     # KWin reports the desktops
 mk("app-code-10.scope"); mk("app-org.kde.konsole-6.scope"); mk("app-floorp-desktop-3-888.scope")
 pidmap.update({601: "app-code-10.scope", 602: "app-org.kde.konsole-6.scope", 603: "app-floorp-desktop-3-888.scope"})
-# VS Code reopens two windows with generic titles: placed in saved order...
-t1 = d.place(601, "code", "Visual Studio Code", "{n1}", False)
-t2 = d.place(601, "code", "Visual Studio Code", "{n2}", False)
+# VS Code reopens two windows titled just "Visual Studio Code": they wait for their
+# real titles, which put each straight onto its own desktop (no moving back and forth)
+assert d.place(601, "code", "Visual Studio Code", "{v1}", False) == "wait"
+assert d.place(601, "code", "Visual Studio Code", "{v2}", False) == "wait"
+assert d.place(601, "code", "notes.md - blog - Visual Studio Code", "{v1}", True) == "id4"
+assert d.place(601, "code", "main.py - api - Visual Studio Code", "{v2}", True) == "id2"
+for e in d.restore["pool"]: e["used"] = False
+d.restore["assigned"].clear(); d.restore["placed"].clear()
+# windows that open on a page saying nothing of where they belong are guessed in saved order...
+t1 = d.place(601, "code", "Welcome - Visual Studio Code", "{n1}", False)
+t2 = d.place(601, "code", "Welcome - Visual Studio Code", "{n2}", False)
 assert (t1, t2) == ("id2", "id4")
 assert d.place(601, "code", "x", "{n1}", False) == "", "never placed twice"
 # ...then the real titles show they were the other way round: they swap
@@ -449,16 +457,15 @@ for k in ("version", "kwin_script", "remembering", "saved_windows", "restore", "
 assert rep_["version"] == d.VERSION and rep_["restore"].startswith("in progress")
 print("login detection OK")
 
-# --- 1.1.3: restore only right after a real login; Floorp copies reopen quickly ---------
+# --- 1.1.3: restore only right after a real login -----------------------------------
 LAYOUT3 = {"session_end": 1, "desktops": DESKS, "windows": [
     {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 1},
     {"cls": "floorp", "title": "yt", "desktops": ["id2"], "all": False, "floorp": 2, "removed_at": None, "order": 2},
-    {"cls": "floorp", "title": "w", "desktops": ["id3"], "all": False, "floorp": 3, "removed_at": None, "order": 3},
-    {"cls": "floorp", "title": "x", "desktops": ["id4"], "all": False, "floorp": 4, "removed_at": None, "order": 4}]}
-def relogin(age):
-    fresh_state(); d.floorp_timer.update(id=0, deadline=0.0); floorp_timers.clear()
+    {"cls": "floorp", "title": "x", "desktops": ["id4"], "all": False, "floorp": 4, "removed_at": None, "order": 3}]}
+def relogin(age, layout=LAYOUT3):
+    fresh_state(); d.floorp_timer.update(id=0); floorp_timers.clear()
     if os.path.exists(d.RESTORED_MARK): os.remove(d.RESTORED_MARK)
-    _real_open(d.LAYOUT_FILE, "w").write(json.dumps(LAYOUT3))
+    _real_open(d.LAYOUT_FILE, "w").write(json.dumps(layout))
     d.kwin.update(key=f"kwin-{age}", recheck=False)     # this KWin has been looked at
     d.load_restore(f"kwin-{age}", age)
 # the service started 10 minutes after KWin (an update mid-session): nothing restored
@@ -470,22 +477,72 @@ assert d.place(601, "code", "api", "{u1}", False) == "done", "a window you open 
 # a real login, service up 3 s after KWin: the window runs until 90 s after KWin started
 relogin(3)
 assert abs((d.restore["until"] - clock[0]) - (d.RESTORE_WINDOW - 3)) < 0.01
-# missing Floorp copies are reopened 15 s after login (12 s from now)...
-assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == d.FLOORP_RELAUNCH_FIRST - 3
-# ...or 5 s after Plasma last reopened one, if that's sooner
-assert d.floorp_restore_next() == "2"
-assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == d.FLOORP_RELAUNCH_QUIET
-clock[0] += 3; assert d.floorp_restore_next() == "3"
-assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == d.FLOORP_RELAUNCH_QUIET, \
-    "Plasma still reopening Floorp: wait for it"
-clock[0] += 6; assert d.floorp_restore_next() == "4"
-assert timer_secs["_relaunch_floorp"] == 3, "but never later than 15 s after login"
+print("restore timing OK")
+
+# --- 1.1.4: each Floorp profile reopened once, Desktop 1's included ------------------
+YT = "Some video - YouTube — Ablaze Floorp"
+LAYOUT4 = {"session_end": 1, "desktops": DESKS, "windows": [
+    {"cls": "floorp", "title": YT, "desktops": ["id1"], "all": False, "floorp": None, "removed_at": None, "order": 1},
+    {"cls": "floorp", "title": "Docs — Ablaze Floorp", "desktops": ["id3"], "all": False, "floorp": None, "removed_at": None, "order": 2},
+    {"cls": "floorp", "title": "Ablaze Floorp", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 3},
+    {"cls": "floorp", "title": "yt", "desktops": ["id2"], "all": False, "floorp": 2, "removed_at": None, "order": 4},
+    {"cls": "floorp", "title": "x", "desktops": ["id4"], "all": False, "floorp": 4, "removed_at": None, "order": 5}]}
+open(os.path.expanduser("~/.config/ksmserverrc"), "w").write("[General]\nloginMode=restorePreviousLogout\n")
+d.PLASMA_RESTORE_LIST = tempfile.mktemp()
+def plasma_list(*app_ids):
+    _real_open(d.PLASMA_RESTORE_LIST, "w").write("".join(f"[{i}]\nappId={a}\n" for i, a in enumerate(app_ids)))
+# Desktop 1's own profile is reopened too, once per-desktop Floorp is set up
+assert d.floorp_profiles([dict(e, used=False) for e in LAYOUT4["windows"]]) == [1, 2, 4]
+os.rename(d.FLOORP_CONF, d.FLOORP_CONF + ".off")
+assert d.floorp_profiles([dict(e, used=False) for e in LAYOUT4["windows"]]) == [2, 4], \
+    "plain Floorp (not set up per desktop): Plasma reopens it as usual"
+os.rename(d.FLOORP_CONF + ".off", d.FLOORP_CONF)
+# will Plasma launch Floorp at this login? (its Wayland restore list)
+assert d.plasma_reopens_floorp() is None
+plasma_list("org.kde.dolphin.desktop", "floorp.desktop"); assert d.plasma_reopens_floorp() is True
+plasma_list("org.kde.dolphin.desktop"); assert d.plasma_reopens_floorp() is False
+# Plasma won't launch Floorp: the service opens every profile right away
+relogin(3, LAYOUT4); assert d.restore["floorp"] == [1, 2, 4]
+assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == 1
+# Plasma will: its launch gets Desktop 1's profile and the rest open alongside
+plasma_list("floorp.desktop"); relogin(3, LAYOUT4)
+assert timer_secs["_relaunch_floorp"] == d.FLOORP_RELAUNCH_AFTER - 3, "a late Plasma is waited for"
+assert d.floorp_restore_next() == "1"
+assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == 1, "the others right away"
 launched = []; _lm = d.launch_missing_floorp
 d.launch_missing_floorp = lambda: launched.append(True)
 floorp_timers.pop()(); assert launched and d.floorp_timer["id"] == 0
 d.launch_missing_floorp = _lm
-# a new login while a relaunch is pending: the old one is dropped
-relogin(3); assert floorp_timers
+# a profile that's already open isn't handed out again (that would add a window)
+relogin(3, LAYOUT4)
+locker = _sp.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'a'); fcntl.lockf(f,fcntl.LOCK_EX); time.sleep(2)", f"{fr}/main/.parentlock"])
+_t.sleep(0.5)
+assert d.floorp_restore_next() == "2", "Desktop 1's Floorp already running: skipped"
+locker.wait()
+# a new login while an opening is pending: the old one is dropped
+relogin(3, LAYOUT4); assert floorp_timers
 d.start_fresh_session(); assert not floorp_timers and d.floorp_timer["id"] == 0
-print("restore timing OK")
+# Floorp is opened with the session's current environment (systemd's), over our own
+d.session_bus = types.SimpleNamespace(call_blocking=lambda *a: ["WAYLAND_DISPLAY=wayland-9", "SESSION_MANAGER=local/x:@/tmp/.ICE-unix/1", "junk"])
+env = d.session_environment()
+assert env["WAYLAND_DISPLAY"] == "wayland-9" and env["SESSION_MANAGER"].endswith("/1") and env["HOME"] == os.environ["HOME"]
+def no_bus(*a): raise RuntimeError("no systemd here")
+d.session_bus = types.SimpleNamespace(call_blocking=no_bus)
+assert d.session_environment() == dict(os.environ)
+print("floorp reopening OK")
+
+# --- 1.1.4: a placeholder title ("Ablaze Floorp", "") never decides where a window goes
+relogin(3, LAYOUT4)
+d.desktops_now[:] = DESKS
+assert d.generic_title("Ablaze Floorp", [YT]) and d.generic_title("", [YT])
+assert not d.generic_title("notes.txt — Kate", ["old notes.txt — Kate"]), "a real title that ends another"
+assert d.place(702, "floorp", "Ablaze Floorp", "{m1}", False) == "wait"
+assert d.place(702, "floorp", "", "{m1}", True) == "wait"
+assert "{m1}" not in d.restore["placed"], "waiting isn't put back"
+assert d.place(702, "floorp", YT, "{m1}", True) == "id1", "placed by its real title"
+assert d.place(702, "floorp", "Ablaze Floorp", "{m1}", True) == "", "back to a placeholder: stays"
+assert d.place(703, "floorp", "Docs — Ablaze Floorp", "{m2}", False) == "id3"
+# one remembered window left: any window of that app is it, title or not
+assert d.place(704, "floorp", "Ablaze Floorp", "{m3}", False) == "id2"
+print("placeholder titles OK")
 print("daemon tests OK")

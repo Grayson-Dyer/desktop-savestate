@@ -100,13 +100,24 @@ restores it at the next boot. A normal reboot ends frozen apps like any running 
 That's a known limitation of Plasma on Wayland: it reopens your apps but can't tell where
 their windows were, because most apps don't report it. Desktop Save States remembers it
 for them (since version 1.1.0): for a minute and a half after you log in, each reopened
-window is moved back to its desktop, and per-desktop Floorp copies are reopened on their
-own desktops, in the background and with their tabs. Make sure Plasma reopens apps at
+window is moved back to its desktop, and with per-desktop Floorp every desktop's Floorp is
+reopened once, in the background and with its tabs. Make sure Plasma reopens apps at
 login (System Settings → Session → Desktop Session → "On login, launch apps that were
 open"), and check what will be restored with `savestate layout`. Desktop 1's Floorp is
 your original profile: turn on "Open previous windows and tabs" in its settings (General →
 Startup) so its tabs come back too. If windows still don't go back, run `savestate
 doctor`: its "restore at login" line says what happened.
+
+### After login there were extra Floorp windows that belong to Desktop 1's Floorp
+
+Plasma's older session restore restarts every running Floorp at login, but Firefox-based
+browsers don't tell it which profile they run, so each per-desktop copy came back as one
+more window of your Desktop 1 profile. Since 1.1.4, `savestate floorp-setup` (and
+`savestate start` or an update, for existing setups) puts `floorp` on Plasma's Ignored
+applications (System Settings → Session → Desktop Session). Floorp still closes normally
+at logout; at login Desktop Save States reopens each desktop's Floorp itself, Desktop 1's
+included. `savestate doctor` shows this on its "Floorp at login" line. Close any extra
+windows left from before, or Floorp reopens them as part of Desktop 1's own session.
 
 ### A window I opened right after logging in jumped to another desktop
 

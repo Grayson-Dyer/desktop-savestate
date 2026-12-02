@@ -6,6 +6,30 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-02
+
+### Fixed
+- **Extra Floorp windows after login.** Plasma's older session restore restarted every
+  Floorp copy without its profile (Firefox-based browsers don't register it), so each copy
+  came back as one more window of Desktop 1's Floorp, which desktop memory then moved onto
+  the copies' desktops. Per-desktop Floorp now puts `floorp` on Plasma's Ignored
+  applications (it still closes Floorp normally at logout) and reopens every desktop's
+  Floorp itself, Desktop 1's included, once each: alongside Plasma's single launch of
+  Floorp, or right away if Plasma isn't going to launch it. `floorp-undo` takes it off
+  the list again.
+- **A window showing only its app's name could be sent to the wrong desktop**, and a match
+  on such a placeholder title ("Ablaze Floorp", an empty title) couldn't be corrected later.
+  Such windows now wait for their real title, which puts them straight on the right
+  desktop, without moving back and forth.
+- Floorp profiles reopened by the service get the session's current environment, even if
+  the service started before Plasma had finished setting it up.
+
+### Added
+- `savestate doctor` checks that Plasma leaves Floorp to Desktop Save States.
+- `savestate start` and package updates keep the per-desktop Floorp setup current.
+- Tests for the Plasma side of the Floorp setup (`tests/floorp_setup.sh`); the integration
+  test reopens per-desktop Floorp both ways and checks placeholder titles on a real bus.
+
 ## [1.1.3] - 2026-12-01
 
 ### Fixed
@@ -123,7 +147,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.4
 [1.1.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.3
 [1.1.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.1

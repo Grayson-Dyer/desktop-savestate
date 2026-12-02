@@ -41,6 +41,10 @@ post_upgrade() {
   for u in $(_users); do
     systemctl --user -M "$u@" daemon-reload >/dev/null 2>&1
     systemctl --user -M "$u@" try-restart desktop-savestate.service >/dev/null 2>&1
+    # Per-desktop Floorp: bring its menu entries and Plasma settings up to date
+    # shellcheck disable=SC2016  # $HOME is the user's, expanded in their session
+    _in_session "$u" sh -c '[ ! -f "$HOME/.config/desktop-savestate/floorp.conf" ] ||
+      /usr/bin/python3 /usr/lib/desktop-savestate/savestate-floorp-setup --relink'
   done
   _kwin
   echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."

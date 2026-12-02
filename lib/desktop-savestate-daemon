@@ -21,9 +21,9 @@ If you launch an app again while its running copy is frozen on another desktop
 wake that copy for a few seconds so the new window can open where you are.
 
 Desktop memory: we remember which desktop every window is on (layout.json). After
-you log in, Plasma reopens your apps on one desktop; for a few minutes we tell the
-KWin script where each reopened window belongs, relaunch per-desktop Floorp copies
-that were open, and the usual freezing then pauses whatever isn't on your desktop.
+you log in, Plasma reopens your apps on one desktop; for a minute and a half we tell
+the KWin script where each reopened window belongs, reopen every desktop's Floorp that
+was open, and the usual freezing then pauses whatever isn't on your desktop.
 When KDE starts saving or closing the session, or the machine shuts down, we
 unfreeze everything so apps can save and close normally.
 """
@@ -62,7 +62,7 @@ GRACE = 8          # seconds a relaunched app stays awake to open its new window
 # so it can finish closing menus/popups/fullscreen transitions (thawing is instant).
 FREEZE_DELAY = float(os.environ.get("SAVESTATE_FREEZE_DELAY", "2"))
 CHUNK = 256 << 20  # reclaim in 256 MiB steps so a thaw can interrupt it
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 
@@ -71,16 +71,19 @@ LAYOUT_FILE = os.path.join(CONF_DIR, "layout.json")
 RESTORE = os.environ.get("SAVESTATE_RESTORE_LAYOUT", "1").strip() not in ("0", "no", "false")
 RESTORE_WINDOW = 90    # seconds after login (KWin starting) to put reopened windows back
 CLOSED_KEEP = 90       # windows closed this close to the end of a session still count
-# Reopen the Floorp copies Plasma didn't: 5 s after Plasma last reopened one (it
-# reopens everything within a moment), and never later than 15 s after login.
-FLOORP_RELAUNCH_FIRST = 15
-FLOORP_RELAUNCH_QUIET = 5
+# The Floorp profiles open at logout are reopened as soon as Plasma launches Floorp
+# after login, or right away if it isn't going to; this long at most if it's late.
+FLOORP_RELAUNCH_AFTER = 30
 ENDING_HOLD = 300      # stop freezing for this long once KDE starts saving/closing the session
 RUN_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{UID}"
 RESTORED_MARK = os.path.join(RUN_DIR, "desktop-savestate.restored")
 FLOORP_LAUNCHER = os.environ.get("SAVESTATE_FLOORP_LAUNCHER", "/usr/bin/savestate-floorp")
 FLOORP_CONF = os.path.join(CONF_DIR, "floorp.conf")
 FLOORP_SCOPE_RE = re.compile(r"^app-floorp-desktop-(\d+)-")
+FLOORP_CLASSES = ("floorp", "one.ablaze.floorp")
+# The apps Plasma's Wayland session restore relaunches at login (one appId= per app)
+PLASMA_RESTORE_LIST = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                                   "plasmasessionrestorestaterc")
 
 # app-<id>-<random>.scope | app-<id>@<random>.service | app-flatpak-<id>-<pid>.scope
 APPID_RE = re.compile(
@@ -126,7 +129,7 @@ restore = {"until": 0.0, "pool": [], "saved_desktops": [], "floorp": [],
 # Which login we're in, told apart by the KWin process (pid + start time). "recheck"
 # is set whenever org.kde.KWin changes hands (a new KWin = you logged in again).
 kwin = {"key": None, "recheck": True}
-floorp_timer = {"id": 0, "deadline": 0.0}   # pending relaunch of missing Floorp copies
+floorp_timer = {"id": 0}   # pending reopening of the remembered Floorp profiles
 last_report = [0.0]    # wall-clock time of KWin's last report
 # For `savestate doctor`
 report = {"kwin_script": "not heard from yet", "restore": "waiting for KWin",
@@ -751,20 +754,38 @@ def load_restore(key, age=0.0):
         return
     restore["pool"] = pool
     restore["saved_desktops"] = data.get("desktops") or []
-    restore["floorp"] = sorted({e["floorp"] for e in pool if e.get("floorp")})
+    restore["floorp"] = floorp_profiles(pool)
     restore["until"] = time.monotonic() + RESTORE_WINDOW - age
     report["restore"] = f"putting back {len(pool)} window(s) from your last session"
     log(f"restore: {len(pool)} window(s) from your last session"
-        + (f", Floorp copies {restore['floorp']}" if restore["floorp"] else ""))
+        + (f", Floorp for desktops {restore['floorp']}" if restore["floorp"] else ""))
     if restore["floorp"]:
-        floorp_timer["deadline"] = time.monotonic() + FLOORP_RELAUNCH_FIRST - age
-        schedule_floorp_relaunch(FLOORP_RELAUNCH_FIRST - age)
+        # Plasma launches Floorp once after login, and that opens all of them (see
+        # floorp_restore_next). If Plasma isn't going to, open them right away.
+        plan_floorp_relaunch(0 if plasma_reopens_floorp() is False else FLOORP_RELAUNCH_AFTER - age)
 
 
-def schedule_floorp_relaunch(delay):
-    """(Re)plan reopening the missing Floorp copies `delay` seconds from now, but no
-    later than FLOORP_RELAUNCH_FIRST seconds after login."""
-    delay = min(delay, floorp_timer["deadline"] - time.monotonic())
+def floorp_profiles(pool):
+    """Floorp profiles to reopen: the per-desktop copies that had windows, and, with
+    per-desktop Floorp set up, Desktop 1's (your own profile) if it had any."""
+    nums = {e["floorp"] for e in pool if e.get("floorp")}
+    if os.path.exists(FLOORP_CONF) and any(e["cls"] in FLOORP_CLASSES and not e.get("floorp")
+                                           for e in pool):
+        nums.add(1)
+    return sorted(nums)
+
+
+def plasma_reopens_floorp():
+    """Is Floorp on the list of apps Plasma relaunches at this login? None if unknown."""
+    try:
+        with open(PLASMA_RESTORE_LIST, encoding="utf-8", errors="replace") as f:
+            return any(ln.startswith("appId=") and "floorp" in ln.lower() for ln in f)
+    except OSError:
+        return None
+
+
+def plan_floorp_relaunch(delay):
+    """Open the remembered Floorp profiles nobody has opened yet, `delay` s from now."""
     if floorp_timer["id"]:
         GLib.source_remove(floorp_timer["id"])
     floorp_timer["id"] = GLib.timeout_add_seconds(max(1, round(delay)), _relaunch_floorp)
@@ -820,16 +841,28 @@ def restore_active():
 
 
 def place(pid, cls, title, wid, refine):
-    """Where should this newly opened window go? A desktop id, "all", "" (leave it)
-    or "done" (restoring is over: the KWin script stops asking)."""
+    """Where should this newly opened window go? A desktop id, "all", "" (leave it),
+    "wait" (ask again when its title changes) or "done" (restoring is over: the KWin
+    script stops asking)."""
     with lock:
         check_login()
         if not restore_active():
             return "done"
         target = _place(pid, cls, title, wid, refine)
-        if target:
+        if target and target != "wait":
             restore["placed"].add(wid)
         return target
+
+
+def generic_title(title, titles):
+    """True if `title` can't tell an app's windows apart: empty, or just the app name
+    that its other windows' titles end with ("Ablaze Floorp" next to "Some video -
+    YouTube — Ablaze Floorp"), as a browser window shows until its page is back."""
+    title = (title or "").strip()
+    if not title:
+        return True
+    app_name_at_end = re.compile(r"\s[-–—|·:]\s" + re.escape(title) + "$")
+    return any(app_name_at_end.search(t or "") for t in titles)
 
 
 def _place(pid, cls, title, wid, refine):
@@ -845,12 +878,22 @@ def _place(pid, cls, title, wid, refine):
                 break
         return desktops_now[n - 1][0] if 1 <= n <= len(desktops_now) else ""
     cls = (cls or "").lower()
-    cands = [e for e in restore["pool"]
-             if not e["used"] and e["cls"] == cls and not e.get("floorp")]
+    unsure = generic_title(title, [e.get("title") for e in restore["pool"] if e["cls"] == cls])
     cur = restore["assigned"].get(wid)
-    if refine:                     # the app just set its real title: fix a guess
-        if cur is None or cur[1] >= 3 or not title:
+    if cur is None:                # not placed yet
+        cands = [e for e in restore["pool"]
+                 if not e["used"] and e["cls"] == cls and not e.get("floorp")]
+        if not cands:
             return ""
+        if unsure and len(cands) > 1:
+            return "wait"          # its title doesn't say which one it is yet
+        best = max(cands, key=lambda e: (title_score(e.get("title"), title), -e.get("order", 0)))
+        best["used"] = True
+        restore["assigned"][wid] = (best, title_score(best.get("title"), title))
+        t = target_for(best)
+        log(f"place  {cls}: '{short(title, 40)}' -> {desktop_name(t)}")
+        return t
+    if refine and not unsure and cur[1] < 3:   # the app set its real title: fix a guess
         if cur[0].get("title") == title:          # our guess was right after all
             restore["assigned"][wid] = (cur[0], 3)
             return target_for(cur[0])
@@ -869,14 +912,7 @@ def _place(pid, cls, title, wid, refine):
         restore["assigned"][wid] = (exact, 3)
         log(f"place  {cls}: '{short(title, 40)}' -> {desktop_name(target_for(exact))}")
         return target_for(exact)
-    if cur is not None or not cands:
-        return ""
-    best = max(cands, key=lambda e: (title_score(e.get("title"), title), -e.get("order", 0)))
-    best["used"] = True
-    restore["assigned"][wid] = (best, title_score(best.get("title"), title))
-    t = target_for(best)
-    log(f"place  {cls}: '{short(title, 40)}' -> {desktop_name(t)}")
-    return t
+    return ""
 
 
 def desktop_name(did):
@@ -886,19 +922,44 @@ def desktop_name(did):
 
 
 def floorp_restore_next():
-    """Plasma is reopening Floorp after login: hand out the copies that were open."""
+    """Plasma is launching Floorp after login: hand it the first remembered profile
+    and open the others alongside."""
     with lock:
         check_login()
         if not restore_active():
             return ""
+        conf = read_floorp_conf()
         for n in restore["floorp"]:
-            if n not in restore["claimed"]:
-                restore["claimed"].add(n)
-                log(f"restore Floorp copy for desktop {n}")
-                # Plasma is reopening Floorp right now: reopen the rest once it's done
-                schedule_floorp_relaunch(FLOORP_RELAUNCH_QUIET)
-                return str(n)
+            if n in restore["claimed"]:
+                continue
+            restore["claimed"].add(n)
+            if conf and floorp_running(n, conf):
+                continue               # already open: a new window there would be extra
+            log(f"restore {floorp_label(n)}")
+            plan_floorp_relaunch(0)
+            return str(n)
         return ""
+
+
+def floorp_label(n):
+    return "Floorp for desktop 1 (your own profile)" if n == 1 else f"Floorp copy for desktop {n}"
+
+
+def session_environment():
+    """The desktop session's environment as systemd has it now (this service may have
+    started before Plasma finished setting it up), on top of our own."""
+    env = dict(os.environ)
+    try:
+        for kv in session_bus.call_blocking(
+                "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                "org.freedesktop.DBus.Properties", "Get", "ss",
+                ("org.freedesktop.systemd1.Manager", "Environment")):
+            k, sep, v = str(kv).partition("=")
+            if sep:
+                env[k] = v
+    except Exception:
+        pass
+    return env
 
 
 def read_floorp_conf():
@@ -937,12 +998,13 @@ def plasma_restores_sessions():
 
 
 def launch_missing_floorp():
-    """Relaunch Floorp copies that were open last time but Plasma didn't reopen."""
+    """Open the remembered Floorp profiles that nobody has opened yet."""
     if not restore["floorp"] or not plasma_restores_sessions():
         return
     conf = read_floorp_conf()
     if not conf:
         return
+    env = None
     for n in restore["floorp"]:
         with lock:
             if n in restore["claimed"]:
@@ -950,13 +1012,14 @@ def launch_missing_floorp():
             restore["claimed"].add(n)
         if floorp_running(n, conf):
             continue
+        env = env or session_environment()
         try:
-            subprocess.Popen([FLOORP_LAUNCHER], env=dict(os.environ, SAVESTATE_FLOORP_DESKTOP=str(n)),
+            subprocess.Popen([FLOORP_LAUNCHER], env=dict(env, SAVESTATE_FLOORP_DESKTOP=str(n)),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
-            log(f"restore Floorp copy for desktop {n} (relaunched)")
+            log(f"restore {floorp_label(n)} (opened by the service)")
         except OSError as e:
-            log(f"[warn] couldn't relaunch Floorp copy {n}: {e}")
+            log(f"[warn] couldn't open {floorp_label(n)}: {e}")
 
 
 def session_ending(on, why=""):

@@ -62,6 +62,20 @@ const pop = W(81, [D2], { normalWindow: false, popupWindow: true });
 const before = calls.filter(c => c[3] === "Place").length;
 wins.push(pop); workspace.windowAdded.emit(pop);
 assert.strictEqual(calls.filter(c => c[3] === "Place").length, before);
+// A browser window before its page is back: "wait" answers don't use up its asks
+placeAnswer = "wait";
+const bw = W(82, [D1], { caption: "Ablaze Floorp" });
+wins.push(bw); workspace.windowAdded.emit(bw);
+bw.caption = ""; bw.captionChanged.emit();
+bw.caption = "Ablaze Floorp"; bw.captionChanged.emit();
+assert.deepStrictEqual(bw.desktops, [D1], "not moved while waiting");
+placeAnswer = "d2";
+bw.caption = "Some video - YouTube — Ablaze Floorp"; bw.captionChanged.emit();
+assert.deepStrictEqual(bw.desktops, [D2], "placed once its real title is there");
+const bwAsks = () => calls.filter(c => c[3] === "Place" && c[7] === bw.internalId).length;
+assert.strictEqual(bwAsks(), 4);
+bw.captionChanged.emit(); bw.captionChanged.emit(); bw.captionChanged.emit();
+assert.strictEqual(bwAsks(), 6, "real answers still count: 3 at most");
 console.log("placement ok");
 
 // The service says restoring is over: one last question, then never again

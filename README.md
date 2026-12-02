@@ -110,7 +110,9 @@ sudo pacman -Rns desktop-savestate         # uninstall
 ```
 
 Uninstalling unfreezes everything first. Your settings stay in
-`~/.config/desktop-savestate/`, and your Floorp icon and links keep working.
+`~/.config/desktop-savestate/`, and your Floorp icon and links keep working. To put Floorp
+fully back the way it was (one profile, restored by Plasma itself), run
+`savestate floorp-undo` before uninstalling.
 
 ## Usage
 
