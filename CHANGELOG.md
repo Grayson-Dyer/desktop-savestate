@@ -21,6 +21,9 @@ uses [Semantic Versioning](https://semver.org/).
   on such a placeholder title ("Ablaze Floorp", an empty title) couldn't be corrected later.
   Such windows now wait for their real title, which puts them straight on the right
   desktop, without moving back and forth.
+- Every Floorp reopened at login carries on with the windows and tabs it had at logout,
+  Desktop 1's too: the launcher sets Floorp's own one-time "resume" flag, as Plasma's
+  restart used to (Floorp only resumes by itself after a session-manager restart).
 - Floorp profiles reopened by the service get the session's current environment, even if
   the service started before Plasma had finished setting it up.
 

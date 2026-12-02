@@ -269,12 +269,11 @@ desktop. This only happens right after a login: when the service starts later (a
 update, \fBsavestate start\fR), windows stay where they are.
 .IP \(bu 2
 With per\-desktop Floorp, every Floorp that was open comes back once, Desktop 1's
-included, each on its own desktop and in the background, so none of them pulls you to
-its desktop. Plasma launches Floorp once and the others open alongside it; if Plasma is
-not going to, the service opens them all. Copies always reopen their windows and tabs (a
-line in each copy's \fIuser.js\fR; set your own \fBbrowser.startup.page\fR there to
-change it). Desktop 1 uses your original profile: turn on \(lqOpen previous windows and
-tabs\(rq in its settings if its tabs don't come back.
+included, each on its own desktop and in the background (none of them pulls you to its
+desktop), carrying on with the windows and tabs it had at logout. Plasma launches Floorp
+once and the others open alongside it; if Plasma is not going to, the service opens them
+all. Copies also reopen their tabs when you start them yourself (a line in each copy's
+\fIuser.js\fR; set your own \fBbrowser.startup.page\fR there to change it).
 .IP \(bu 2
 When you log out, restart or shut down, everything is unfrozen first so apps can save
 their state and close normally, and the layout is saved.

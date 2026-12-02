@@ -101,12 +101,10 @@ That's a known limitation of Plasma on Wayland: it reopens your apps but can't t
 their windows were, because most apps don't report it. Desktop Save States remembers it
 for them (since version 1.1.0): for a minute and a half after you log in, each reopened
 window is moved back to its desktop, and with per-desktop Floorp every desktop's Floorp is
-reopened once, in the background and with its tabs. Make sure Plasma reopens apps at
-login (System Settings → Session → Desktop Session → "On login, launch apps that were
-open"), and check what will be restored with `savestate layout`. Desktop 1's Floorp is
-your original profile: turn on "Open previous windows and tabs" in its settings (General →
-Startup) so its tabs come back too. If windows still don't go back, run `savestate
-doctor`: its "restore at login" line says what happened.
+reopened once, in the background and with the tabs it had. Make sure Plasma reopens apps
+at login (System Settings → Session → Desktop Session → "On login, launch apps that were
+open"), and check what will be restored with `savestate layout`. If windows still don't
+go back, run `savestate doctor`: its "restore at login" line says what happened.
 
 ### After login there were extra Floorp windows that belong to Desktop 1's Floorp
 

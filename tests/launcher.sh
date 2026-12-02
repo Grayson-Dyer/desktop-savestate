@@ -62,7 +62,24 @@ ok '[ "$(lines $T/savestate-profiles/desktop-2/user.js)" = 1 ]' "never added twi
 out=$(launch CUR=id3 CLAIM=1 --)
 ok '[[ "$out" == *"-P main"* && "$out" == token=none* ]] && [ ! -e $T/main/user.js ]' \
    "Desktop 1's Floorp reopened after login: background, your settings untouched"
-# 8. A copy that doesn't exist yet falls back to your main profile
+# 8. Reopened after login: Floorp resumes the session it saved at logout (its one-time
+#    flag, as when Plasma restarted it); your other settings and normal launches untouched
+prefs() { printf '%s\n' '// Mozilla User Preferences' \
+  'user_pref("browser.sessionstore.resume_session_once", false);' \
+  'user_pref("browser.sessionstore.resuming_after_os_restart", true);' \
+  'user_pref("browser.startup.page", 1);' > "$T/main/prefs.js"; }
+prefs; launch CUR=id1 CLAIM= -- >/dev/null
+ok 'grep -q "resuming_after_os_restart\", true" $T/main/prefs.js' "your own launch: prefs untouched"
+launch CUR=id1 CLAIM=1 -- >/dev/null
+ok 'grep -q "resume_session_once\", true" $T/main/prefs.js && ! grep -q "resuming_after_os_restart" $T/main/prefs.js' \
+   "reopened after login: resumes its session once"
+ok '[ "$(grep -c resume_session_once $T/main/prefs.js)" = 1 ] && grep -q "startup.page\", 1" $T/main/prefs.js' \
+   "one flag line, your startup page kept"
+prefs; /usr/bin/python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.lockf(f,fcntl.LOCK_EX); time.sleep(2)' \
+  "$T/main/.parentlock" & LOCKER=$!; sleep 0.5
+launch CUR=id1 CLAIM=1 -- >/dev/null; wait $LOCKER
+ok 'grep -q "resuming_after_os_restart\", true" $T/main/prefs.js' "already running: its files are left alone"
+# 9. A copy that doesn't exist yet falls back to your main profile
 mv "$T/savestate-profiles/desktop-3" "$T/gone"
 out=$(launch CUR=id3 CLAIM= --)
 ok '[[ "$out" == *"-P main"* ]]' "missing copy: opens your main profile"

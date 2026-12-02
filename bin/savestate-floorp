@@ -11,6 +11,17 @@ fi
 # shellcheck source=/dev/null
 source "$CONF"   # FLOORP_CMD (array), FLOORP_ROOT, FLOORP_MAIN_NAME, FLOORP_MAIN_DIR
 
+# A Floorp reopened after login carries on with the session it saved at logout, as it
+# would if Plasma had restarted it: Floorp's own one-time "resume" flag (only while the
+# profile isn't running, so Floorp itself isn't writing this file).
+resume_once() {
+  local prefs="$1/prefs.js"
+  [[ -f "$prefs" ]] || return 0
+  sed -i --follow-symlinks -e '/"browser\.sessionstore\.resuming_after_os_restart"/d' \
+         -e '/"browser\.sessionstore\.resume_session_once"/d' "$prefs" &&
+    printf 'user_pref("browser.sessionstore.resume_session_once", true);\n' >> "$prefs"
+}
+
 # 1-based position of the desktop you're on, asked from KWin. Desktop ids are
 # plain UUIDs, each listed right after its position: a(uss) N  0 "id" "name"  1 ...
 current_desktop() {
@@ -78,6 +89,7 @@ if /usr/bin/python3 -c 'import fcntl, sys
 f = open(sys.argv[1], "a")
 fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$dir/.parentlock" 2>/dev/null; then
   extra=(--new-instance)
+  if (( restoring )); then resume_once "$dir"; fi
 fi
 
 # Run in a scope named after the desktop, so Desktop Save States can tell the
