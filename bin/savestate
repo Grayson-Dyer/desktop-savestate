@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.0.1
+VERSION=1.1.0
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -15,6 +15,7 @@ when you come back.
 
   savestate                 show what's frozen and how much memory it uses
   savestate why             explain why each app is (or isn't) frozen right now
+  savestate layout          which desktop each window goes back to after a restart
   savestate pause           unfreeze everything and stop freezing
   savestate resume          start freezing again
   savestate thaw-all        unfreeze everything right now (emergency button)
@@ -142,6 +143,13 @@ case "${1:-status}" in
 import dbus
 o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
 print(o.Explain(dbus_interface="local.savestate"))
+' 2>/dev/null || echo "Can't reach the service. Check: systemctl --user status desktop-savestate"
+    ;;
+  layout)
+    /usr/bin/python3 -c '
+import dbus
+o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
+print(o.Layout(dbus_interface="local.savestate"))
 ' 2>/dev/null || echo "Can't reach the service. Check: systemctl --user status desktop-savestate"
     ;;
   thaw-all)

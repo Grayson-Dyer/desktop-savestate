@@ -1,15 +1,70 @@
+// Runs the KWin script against a fake KWin and checks what it sends and does.
 const fs = require("fs");
-function Sig(){ const h=[]; return {connect:f=>h.push(f), emit:(...a)=>h.forEach(f=>f(...a))}; }
-const D1={id:"d1",name:"Desktop 1"}, D2={id:"d2",name:"Desktop 2"};
-function W(pid, desktops, opts={}) { return Object.assign({pid, desktops, onAllDesktops:false, normalWindow:true, dialog:false, resourceClass:"floorp", caption:"t"+pid, desktopsChanged:Sig()}, opts); }
-const wins=[W(10,[D1]), W(20,[D2]), W(30,[],{onAllDesktops:true}), W(40,[D2],{normalWindow:false}), W(0,[D1]), W(60,[D1,D2])];
-const calls=[];
-global.workspace={currentDesktop:D1, windowList:()=>wins, windowAdded:Sig(), windowRemoved:Sig(), currentDesktopChanged:Sig()};
-global.callDBus=(...a)=>calls.push(a);
-const shortcuts={}; global.registerShortcut=(n,t,k,f)=>{shortcuts[k]=f;};
-eval(fs.readFileSync("kwin/contents/code/main.js","utf8"));
-console.log("initial:", calls.at(-1)[4]);
-workspace.currentDesktop=D2; workspace.currentDesktopChanged.emit(D1);
-console.log("switch:", calls.at(-1)[4]);
-workspace.activeWindow=wins[1]; shortcuts["Meta+K"]();
-console.log("Meta+K:", calls.at(-1).slice(3).join(" "));
+const assert = require("assert");
+
+function Sig() { const h = []; return { connect: f => h.push(f), emit: (...a) => h.forEach(f => f(...a)) }; }
+const D1 = { id: "d1", name: "Desktop 1" }, D2 = { id: "d2", name: "Desktop 2" }, D3 = { id: "d3", name: "Desktop 3" };
+let nextId = 1;
+function W(pid, desktops, opts = {}) {
+    return Object.assign({ pid, desktops, onAllDesktops: false, normalWindow: true, dialog: false,
+                           resourceClass: "floorp", caption: "t" + pid, internalId: "{w" + (nextId++) + "}",
+                           desktopsChanged: Sig(), captionChanged: Sig() }, opts);
+}
+const wins = [W(10, [D1]), W(20, [D2]), W(30, [], { onAllDesktops: true }),
+              W(40, [D2], { normalWindow: false }), W(0, [D1]), W(60, [D1, D2])];
+const calls = [];
+let placeAnswer = "";
+global.workspace = { currentDesktop: D1, desktops: [D1, D2, D3], windowList: () => wins,
+                     windowAdded: Sig(), windowRemoved: Sig(), currentDesktopChanged: Sig() };
+global.callDBus = (...a) => {
+    calls.push(a);
+    const cb = a[a.length - 1];
+    if (a[3] === "Place" && typeof cb === "function") cb(placeAnswer);   // service replies
+};
+const shortcuts = {};
+global.registerShortcut = (n, t, k, f) => { shortcuts[k] = f; };
+eval(fs.readFileSync("kwin/contents/code/main.js", "utf8"));
+
+const last = name => calls.filter(c => c[3] === name).at(-1);
+let p = JSON.parse(last("Update")[4]);
+assert.deepStrictEqual(p.desktops, [["d1", "Desktop 1"], ["d2", "Desktop 2"], ["d3", "Desktop 3"]]);
+assert.strictEqual(p.windows.length, 5, "pid 0 is skipped");
+assert.deepStrictEqual(p.windows[0].slice(7), [["d1"], "{w1}"], "desktop ids + window id reported");
+assert.strictEqual(p.windows[0][1], true);
+console.log("initial:", JSON.stringify(p.windows.map(w => [w[0], w[1], w[2]])));
+
+workspace.currentDesktop = D2; workspace.currentDesktopChanged.emit(D1);
+p = JSON.parse(last("Update")[4]);
+assert.deepStrictEqual(p.windows.map(w => w[1]), [false, true, true, true, true]);
+console.log("switch ok");
+
+// A reopened window after login: the service says it belongs on Desktop 3
+placeAnswer = "d3";
+const nw = W(70, [D1], { caption: "Visual Studio Code", resourceClass: "code" });
+wins.push(nw); workspace.windowAdded.emit(nw);
+assert.deepStrictEqual(last("Place").slice(4, 9), [70, "code", "Visual Studio Code", nw.internalId, false]);
+assert.deepStrictEqual(nw.desktops, [D3], "window moved to Desktop 3");
+// its real title arrives: asked again as a refinement, answer "all" pins it
+placeAnswer = "all";
+nw.caption = "main.py - api"; nw.captionChanged.emit();
+assert.strictEqual(last("Place")[8], true);
+assert.strictEqual(nw.onAllDesktops, true);
+// asks at most 3 times per window
+nw.captionChanged.emit(); nw.captionChanged.emit(); nw.captionChanged.emit();
+assert.strictEqual(calls.filter(c => c[3] === "Place" && c[7] === nw.internalId).length, 3);
+// "" = leave it alone
+placeAnswer = "";
+const nw2 = W(80, [D2], { resourceClass: "gimp" });
+wins.push(nw2); workspace.windowAdded.emit(nw2);
+assert.deepStrictEqual(nw2.desktops, [D2]);
+// popups/menus are never placed
+const pop = W(81, [D2], { normalWindow: false, popupWindow: true });
+const before = calls.filter(c => c[3] === "Place").length;
+wins.push(pop); workspace.windowAdded.emit(pop);
+assert.strictEqual(calls.filter(c => c[3] === "Place").length, before);
+console.log("placement ok");
+
+workspace.activeWindow = wins[1]; shortcuts["Meta+K"]();
+assert.deepStrictEqual(last("ToggleKeep").slice(4), [20, "floorp"]);
+console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
+console.log("kwin script tests OK");

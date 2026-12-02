@@ -150,7 +150,11 @@ resume automatically). Press **Meta+K** first if you want the job to keep runnin
   powers off. At the next boot everything comes back exactly, every desktop and every frozen
   app. It's the only way frozen apps survive a power-off. NVIDIA systems need the driver's
   video-memory preservation enabled (CachyOS enables it).
-- **Reboot or shut down** ends frozen apps like any other running program.
+- **Reboot or shut down** ends frozen apps like any other running program. Before that
+  happens, Desktop Save States unfreezes everything so apps can save their state and close
+  properly, and saves which desktop each window was on. After you log back in, Plasma
+  reopens your apps and each window is moved back to its desktop (`savestate layout`
+  shows what will go where).
 - Programs that use the GPU for computing (CUDA and similar) often do not survive sleep or
   hibernation cleanly and may crash on wake. Let GPU jobs finish, or close them, before
   sleeping or hibernating.

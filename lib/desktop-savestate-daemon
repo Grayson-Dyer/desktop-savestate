@@ -19,18 +19,28 @@ restarted from a terminal and ended up living inside that terminal's group.
 If you launch an app again while its running copy is frozen on another desktop
 (Floorp, VS Code, System Settings... hand new windows to the running copy), we
 wake that copy for a few seconds so the new window can open where you are.
+
+Desktop memory: we remember which desktop every window is on (layout.json). After
+you log in, Plasma reopens your apps on one desktop; for a few minutes we tell the
+KWin script where each reopened window belongs, relaunch per-desktop Floorp copies
+that were open, and the usual freezing then pauses whatever isn't on your desktop.
+When KDE starts saving or closing the session, or the machine shuts down, we
+unfreeze everything so apps can save and close normally.
 """
 import errno
+import fcntl
 import json
 import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
 
 import dbus
+import dbus.lowlevel
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
@@ -53,6 +63,19 @@ FREEZE_DELAY = float(os.environ.get("SAVESTATE_FREEZE_DELAY", "2"))
 CHUNK = 256 << 20  # reclaim in 256 MiB steps so a thaw can interrupt it
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
+
+# Desktop memory (put windows back on their desktop after a restart)
+LAYOUT_FILE = os.path.join(CONF_DIR, "layout.json")
+RESTORE = os.environ.get("SAVESTATE_RESTORE_LAYOUT", "1").strip() not in ("0", "no", "false")
+RESTORE_WINDOW = 180   # seconds after login during which reopened windows are put back
+CLOSED_KEEP = 90       # windows closed this close to the end of a session still count
+FLOORP_RELAUNCH_AFTER = 30   # seconds after login before relaunching missing Floorp copies
+ENDING_HOLD = 300      # stop freezing for this long once KDE starts saving/closing the session
+RUN_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{UID}"
+RESTORED_MARK = os.path.join(RUN_DIR, "desktop-savestate.restored")
+FLOORP_LAUNCHER = os.environ.get("SAVESTATE_FLOORP_LAUNCHER", "/usr/bin/savestate-floorp")
+FLOORP_CONF = os.path.join(CONF_DIR, "floorp.conf")
+FLOORP_SCOPE_RE = re.compile(r"^app-floorp-desktop-(\d+)-")
 
 # app-<id>-<random>.scope | app-<id>@<random>.service | app-flatpak-<id>-<pid>.scope
 APPID_RE = re.compile(
@@ -82,6 +105,15 @@ last_windows = []
 last_current = ""
 warned = set()     # scopes we already logged as "contains a desktop component"
 lock = threading.RLock()
+
+desktops_now = []  # [[id, name], ...] in KWin's order
+tracked = {}       # window id -> {cls, title, desktops, all, floorp, removed_at, order}
+order_counter = [0]
+save_armed = [False]
+session_end = [None]   # wall-clock time KDE started closing the session
+ending = {"until": 0.0}
+restore = {"until": 0.0, "pool": [], "saved_desktops": [], "floorp": [],
+           "claimed": set(), "assigned": {}}
 
 
 def log(*args):
@@ -232,11 +264,17 @@ def critical_in(name):
 
 
 def normalize(payload):
-    """Accept {"current": name, "windows": [[pid, visible, desktops, class, caption,
-    kind, fullscreen]]}. Older reports (bare [pid, visible] lists, or a bool
-    'main' flag in place of kind) are still understood."""
+    """Accept {"current": name, "desktops": [[id, name]...], "windows": [[pid, visible,
+    desktops, class, caption, kind, fullscreen, desktop_ids, window_id]]}. Older
+    reports (bare [pid, visible] lists, a bool 'main' flag in place of kind, no
+    ids) are still understood. Returns (current, windows, desktops)."""
+    desks = []
     if isinstance(payload, dict):
         cur, items = str(payload.get("current", "")), payload.get("windows") or []
+        try:
+            desks = [[str(d[0]), str(d[1])] for d in payload.get("desktops") or []]
+        except (TypeError, IndexError):
+            desks = []
     else:
         cur, items = "", payload or []
     out = []
@@ -249,11 +287,13 @@ def normalize(payload):
                 k = "normal" if k else "other"
             kind = str(k) or "normal"
             full = bool(item[6]) if len(item) > 6 else False
+            ids = [str(x) for x in item[7]] if len(item) > 7 and isinstance(item[7], list) else []
+            wid = str(item[8]) if len(item) > 8 else ""
         except (TypeError, ValueError, IndexError):
             continue
         main = kind in ("normal", "dialog")
-        out.append((pid, vis, extra[0], extra[1], extra[2], main, kind, full))
-    return cur, out
+        out.append((pid, vis, extra[0], extra[1], extra[2], main, kind, full, ids, wid))
+    return cur, out, desks
 
 
 def apply(windows):
@@ -263,6 +303,11 @@ def apply(windows):
         if os.path.exists(PAUSE_FILE):
             if frozen:
                 thaw_ours("paused")
+            return
+        if time.monotonic() < ending["until"]:
+            if frozen:
+                thaw_ours("session ending")
+            pending.clear()
             return
         excl = exclusions()
         now = time.monotonic()
@@ -421,7 +466,7 @@ def explain():
     excl = exclusions()
     paused = os.path.exists(PAUSE_FILE)
     groups = {}
-    for pid, vis, desks, cls, cap, main, kind, full in wins:
+    for pid, vis, desks, cls, cap, main, kind, full, *_ in wins:
         name = scope_of(pid)
         g = groups.setdefault(name or f"pid:{pid}", {"scope": name, "pid": pid, "wins": []})
         tag = cls if kind == "normal" else f"{cls} {kind}"
@@ -466,12 +511,364 @@ def explain():
         where = "; ".join(f"{d or '?'}: [{c}] {short(t)}" for _, d, c, t, _ in shown) or "(popups only)"
         rows.append((state != "FROZEN", label.lower(), label, state, why, where))
     rows.sort()
-    out = [f"You're on: {cur or '?'}" + ("    (savestate is PAUSED)" if paused else ""), ""]
+    out = [f"You're on: {cur or '?'}" + ("    (savestate is PAUSED)" if paused else "")]
+    left = int(restore["until"] - time.monotonic())
+    if left > 0:
+        out.append(f"Putting reopened windows back on their desktops ({left} s left)")
+    if time.monotonic() < ending["until"]:
+        out.append("Your session is ending: nothing is frozen so apps can save and close")
+    out.append("")
     out.append(f"{'APP':<26} {'STATE':<8} {'WHY':<44} WINDOWS (desktop: [class] title)")
     for *_, label, state, why, where in rows:
         out.append(f"{short(label, 26):<26} {state:<8} {why:<44} {where}")
     if not rows:
         out.append("(no window report from KWin yet: switch desktops once)")
+    return "\n".join(out)
+
+# ---------------------------------------------------------------------------
+# Desktop memory: remember which desktop each window is on, and put reopened
+# windows back after you log in.
+# ---------------------------------------------------------------------------
+
+def arm_save():
+    if not save_armed[0]:
+        save_armed[0] = True
+        GLib.timeout_add_seconds(5, _save_now)
+
+
+def _save_now():
+    save_armed[0] = False
+    save_layout()
+    return GLib.SOURCE_REMOVE
+
+
+def save_layout():
+    with lock:
+        data = {"version": 1, "saved_at": time.time(), "session_end": session_end[0],
+                "desktops": desktops_now,
+                "windows": sorted(tracked.values(), key=lambda e: e["order"])}
+    try:
+        os.makedirs(CONF_DIR, exist_ok=True)
+        tmp = LAYOUT_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp, LAYOUT_FILE)
+    except OSError as e:
+        log(f"[warn] couldn't save {LAYOUT_FILE}: {e}")
+
+
+def track(windows, desks):
+    """Keep the remembered layout in step with what KWin reports."""
+    if desks:
+        desktops_now[:] = desks
+    now = time.time()
+    changed = False
+    seen = set()
+    for pid, _vis, label, cls, cap, _main, kind, _full, ids, wid in windows:
+        if kind != "normal" or not wid:
+            continue
+        seen.add(wid)
+        m = FLOORP_SCOPE_RE.match(scope_of(pid) or "")
+        info = {"cls": cls.lower(), "title": cap, "desktops": list(ids),
+                "all": label == "All desktops", "floorp": int(m.group(1)) if m else None}
+        e = tracked.get(wid)
+        if e is None:
+            order_counter[0] += 1
+            tracked[wid] = dict(info, removed_at=None, order=order_counter[0])
+            changed = True
+        elif e["removed_at"] is not None or any(e.get(k) != v for k, v in info.items()):
+            e.update(info, removed_at=None)
+            changed = True
+    for wid, e in tracked.items():
+        if wid not in seen and e["removed_at"] is None:
+            e["removed_at"] = now      # closed (or the session is ending)
+            changed = True
+    if session_end[0] is None:         # forget windows you closed a while ago
+        for wid in [w for w, e in tracked.items()
+                    if e["removed_at"] is not None and now - e["removed_at"] > CLOSED_KEEP]:
+            del tracked[wid]
+            changed = True
+    if changed:
+        arm_save()
+
+
+def load_restore():
+    """Just logged in: load last session's layout (once per login)."""
+    if not RESTORE:
+        return
+    if os.path.exists(RESTORED_MARK):
+        return                         # service restarted mid-session: nothing to restore
+    try:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        open(RESTORED_MARK, "w").close()
+    except OSError:
+        pass
+    try:
+        with open(LAYOUT_FILE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return
+    end = data.get("session_end") or data.get("saved_at") or 0
+    pool = []
+    for e in data.get("windows") or []:
+        if not isinstance(e, dict) or not e.get("cls"):
+            continue
+        ra = e.get("removed_at")
+        if ra is None or end - ra <= CLOSED_KEEP:
+            pool.append(dict(e, used=False))
+    restore["pool"] = pool
+    restore["saved_desktops"] = data.get("desktops") or []
+    restore["floorp"] = sorted({e["floorp"] for e in pool if e.get("floorp")})
+    restore["until"] = time.monotonic() + RESTORE_WINDOW
+    log(f"restore: {len(pool)} window(s) from your last session"
+        + (f", Floorp copies {restore['floorp']}" if restore["floorp"] else ""))
+
+
+def words(s):
+    return set(re.findall(r"\w+", (s or "").lower()))
+
+
+def title_score(saved, now):
+    if saved and saved == now:
+        return 3
+    a, b = words(saved), words(now)
+    if a and b and len(a & b) / len(a | b) >= 0.5:
+        return 2
+    return 1
+
+
+def target_for(e):
+    """KWin desktop id (or "all") a remembered window belongs on."""
+    if e.get("all"):
+        return "all"
+    ids_now = [d[0] for d in desktops_now]
+    want = e.get("desktops") or []
+    for i in want:
+        if i in ids_now:
+            return i
+    saved = [d[0] for d in restore["saved_desktops"]]
+    for i in want:                     # desktop was recreated: same position
+        if i in saved and saved.index(i) < len(ids_now):
+            return ids_now[saved.index(i)]
+    return want[0] if want and not ids_now else ""
+
+
+def place(pid, cls, title, wid, refine):
+    """Where should this newly opened window go? "" = leave it."""
+    with lock:
+        if time.monotonic() > restore["until"]:
+            return ""
+        m = FLOORP_SCOPE_RE.match(scope_of(int(pid)) or "")
+        if m:                          # a per-desktop Floorp copy: its desktop is in its name
+            if refine:
+                return ""
+            n = int(m.group(1))
+            for e in restore["pool"]:
+                if e.get("floorp") == n and not e["used"]:
+                    e["used"] = True
+                    break
+            return desktops_now[n - 1][0] if 1 <= n <= len(desktops_now) else ""
+        cls = (cls or "").lower()
+        cands = [e for e in restore["pool"]
+                 if not e["used"] and e["cls"] == cls and not e.get("floorp")]
+        cur = restore["assigned"].get(wid)
+        if refine:                     # the app just set its real title: fix a guess
+            if cur is None or cur[1] >= 3 or not title:
+                return ""
+            if cur[0].get("title") == title:          # our guess was right after all
+                restore["assigned"][wid] = (cur[0], 3)
+                return target_for(cur[0])
+            exact = next((e for e in restore["pool"] if e is not cur[0] and e["cls"] == cls
+                          and not e.get("floorp") and e.get("title") == title), None)
+            if exact is None:
+                return ""
+            owner = next((w for w, (e, _sc) in restore["assigned"].items() if e is exact), None)
+            if owner is not None:
+                if restore["assigned"][owner][1] >= 3:
+                    return ""                        # that one is taken for sure
+                restore["assigned"][owner] = (cur[0], 1)   # swap guesses
+            else:
+                cur[0]["used"] = False
+                exact["used"] = True
+            restore["assigned"][wid] = (exact, 3)
+            log(f"place  {cls}: '{short(title, 40)}' -> {desktop_name(target_for(exact))}")
+            return target_for(exact)
+        if cur is not None or not cands:
+            return ""
+        best = max(cands, key=lambda e: (title_score(e.get("title"), title), -e.get("order", 0)))
+        best["used"] = True
+        restore["assigned"][wid] = (best, title_score(best.get("title"), title))
+        t = target_for(best)
+        log(f"place  {cls}: '{short(title, 40)}' -> {desktop_name(t)}")
+        return t
+
+
+def desktop_name(did):
+    if did == "all":
+        return "all desktops"
+    return next((d[1] for d in desktops_now if d[0] == did), did or "(stays)")
+
+
+def floorp_restore_next():
+    """Plasma is reopening Floorp after login: hand out the copies that were open."""
+    with lock:
+        if time.monotonic() > restore["until"]:
+            return ""
+        for n in restore["floorp"]:
+            if n not in restore["claimed"]:
+                restore["claimed"].add(n)
+                log(f"restore Floorp copy for desktop {n}")
+                return str(n)
+        return ""
+
+
+def read_floorp_conf():
+    conf = {}
+    try:
+        with open(FLOORP_CONF) as f:
+            for ln in f:
+                if "=" in ln:
+                    k, v = ln.strip().split("=", 1)
+                    conf[k] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    return conf
+
+
+def floorp_running(n, conf):
+    d = conf.get("FLOORP_MAIN_DIR") if n == 1 else \
+        os.path.join(conf.get("FLOORP_ROOT", ""), "savestate-profiles", f"desktop-{n}")
+    if not d or not os.path.isdir(d):
+        return True                    # can't tell / doesn't exist: don't launch
+    try:
+        with open(os.path.join(d, ".parentlock"), "a") as f:
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(f, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+
+
+def plasma_restores_sessions():
+    try:
+        with open(os.path.expanduser("~/.config/ksmserverrc")) as f:
+            return "loginMode=emptySession" not in f.read().replace(" ", "")
+    except OSError:
+        return True                    # Plasma's default restores the last session
+
+
+def launch_missing_floorp():
+    """Relaunch Floorp copies that were open last time but Plasma didn't reopen."""
+    if not restore["floorp"] or not plasma_restores_sessions():
+        return GLib.SOURCE_REMOVE
+    conf = read_floorp_conf()
+    if not conf:
+        return GLib.SOURCE_REMOVE
+    for n in restore["floorp"]:
+        with lock:
+            if n in restore["claimed"]:
+                continue
+            restore["claimed"].add(n)
+        if floorp_running(n, conf):
+            continue
+        try:
+            subprocess.Popen([FLOORP_LAUNCHER], env=dict(os.environ, SAVESTATE_FLOORP_DESKTOP=str(n)),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            log(f"restore Floorp copy for desktop {n} (relaunched)")
+        except OSError as e:
+            log(f"[warn] couldn't relaunch Floorp copy {n}: {e}")
+    return GLib.SOURCE_REMOVE
+
+
+def session_ending(on, why=""):
+    """KDE is saving/closing the session or the machine is shutting down:
+    unfreeze everything so apps can save their state and close properly."""
+    with lock:
+        if on:
+            first = time.monotonic() >= ending["until"]
+            ending["until"] = time.monotonic() + ENDING_HOLD
+            if first:
+                log(f"session {why}: unfreezing everything so apps can save and close")
+                if session_end[0] is None:
+                    session_end[0] = time.time()
+            thaw_ours(f"session {why}")
+            pending.clear()
+        else:
+            if ending["until"]:
+                log("session continues: freezing resumes")
+            ending["until"] = 0.0
+            session_end[0] = None
+            apply(last_windows)
+    if on:
+        save_layout()
+    return False
+
+
+def on_monitor_message(_conn, msg):
+    """Calls ksmserver makes to KWin while saving or ending the session."""
+    try:
+        if msg.get_interface() == "org.kde.KWin.Session":
+            member, args = msg.get_member(), msg.get_args_list()
+            if member == "setState" and args:
+                state = int(args[0])       # 0 normal, 1 saving, 2 quitting
+                GLib.idle_add(session_ending, state != 0, "saving" if state == 1 else "ending")
+            elif member in ("aboutToSaveSession", "quit"):
+                GLib.idle_add(session_ending, True, "saving" if member != "quit" else "ending")
+    except Exception as e:
+        log(f"[warn] session monitor: {e!r}")
+    return dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED
+
+
+def on_prepare_shutdown(starting, *_):
+    if starting:
+        session_ending(True, "shutting down")
+
+
+def watch_session_end():
+    try:  # reboot / power off, from anywhere
+        dbus.SystemBus().add_signal_receiver(
+            on_prepare_shutdown, signal_name="PrepareForShutdown",
+            dbus_interface="org.freedesktop.login1.Manager")
+    except dbus.DBusException as e:
+        log(f"[warn] can't watch for shutdown ({e})")
+    try:  # KDE logout / restart from the menu
+        mon = dbus.SessionBus(private=True)
+        mon.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                          "org.freedesktop.DBus.Monitoring", "BecomeMonitor", "asu",
+                          (["type='method_call',interface='org.kde.KWin.Session'"], 0))
+        mon.add_message_filter(on_monitor_message)
+        return mon
+    except dbus.DBusException as e:
+        log(f"[warn] can't watch for logout ({e})")
+        return None
+
+
+def layout_text():
+    """What will go back where after a restart (for `savestate layout`)."""
+    with lock:
+        names = {d[0]: d[1] for d in desktops_now}
+        order = [d[1] for d in desktops_now] + ["All desktops"]
+        groups = {}
+        for e in sorted(tracked.values(), key=lambda e: e["order"]):
+            if e["removed_at"] is not None:
+                continue
+            key = "All desktops" if e["all"] else \
+                (", ".join(names.get(i, "?") for i in e["desktops"]) or "?")
+            label = e["cls"] + (f" (Floorp copy {e['floorp']})" if e.get("floorp") else "")
+            groups.setdefault(key, []).append(f"  {label}: {short(e['title'], 60)}")
+        left = int(restore["until"] - time.monotonic())
+    out = ["Desktop memory: " + ("ON" if RESTORE else "OFF (SAVESTATE_RESTORE_LAYOUT=0)")]
+    if left > 0:
+        out.append(f"Putting reopened windows back right now ({left} s left)")
+    out += ["", "After a restart, these windows go back to their desktops:"]
+    for key in sorted(groups, key=lambda k: order.index(k) if k in order else len(order)):
+        out.append(f"{key}:")
+        out += groups[key]
+    if not groups:
+        out.append("  (no windows yet: switch desktops once)")
+    out += ["", "Apps come back only if Plasma reopens them (System Settings > Session >",
+            "Desktop Session > On login, launch apps that were open)."]
     return "\n".join(out)
 
 
@@ -480,9 +877,10 @@ class SaveState(dbus.service.Object):
     def Update(self, payload):
         global last_current
         try:
-            cur, wins = normalize(json.loads(str(payload)))
+            cur, wins, desks = normalize(json.loads(str(payload)))
             with lock:
                 last_current = cur
+                track(wins, desks)
                 apply(wins)
         except Exception as e:  # never let a bad message kill the daemon
             log(f"[error] {e!r}")
@@ -506,6 +904,22 @@ class SaveState(dbus.service.Object):
         except Exception as e:
             log(f"[error] {e!r}")
 
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def Place(self, pid, cls="", title="", wid="", refine=False):
+        try:
+            return place(pid, str(cls), str(title), str(wid), bool(refine))
+        except Exception as e:
+            log(f"[error] {e!r}")
+            return ""
+
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def FloorpRestoreNext(self):
+        return floorp_restore_next()
+
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def Layout(self):
+        return layout_text()
+
     @dbus.service.method(BUS_NAME)
     def ThawAll(self):
         thaw_ours("requested")
@@ -528,6 +942,7 @@ def main():
         sys.exit(1)
     first_run()
     thaw_leftovers()
+    load_restore()
     global session_bus
     DBusGMainLoop(set_as_default=True)
     bus = session_bus = dbus.SessionBus()
@@ -540,11 +955,18 @@ def main():
                                 dbus_interface="org.freedesktop.systemd1.Manager")
     except dbus.DBusException as e:
         log(f"[warn] can't watch app launches ({e}); relaunch wake-up disabled")
+    monitor = watch_session_end()  # noqa: F841 (keep the connection alive)
+    if restore["floorp"]:
+        GLib.timeout_add_seconds(FLOORP_RELAUNCH_AFTER, launch_missing_floorp)
     threading.Thread(target=reclaimer, daemon=True).start()
     loop = GLib.MainLoop()
 
     def stop():
         thaw_ours("shutting down")
+        with lock:
+            if session_end[0] is None:
+                session_end[0] = time.time()
+        save_layout()
         loop.quit()
         return GLib.SOURCE_REMOVE
 

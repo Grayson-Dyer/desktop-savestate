@@ -1,7 +1,7 @@
 {
     "KPlugin": {
         "Name": "Desktop Save States",
-        "Description": "Freezes apps on virtual desktops you're not using and resumes them exactly as they were when you switch back.",
+        "Description": "Freezes apps on virtual desktops you're not using and resumes them exactly as they were when you switch back. Puts reopened windows back on their desktop after a restart.",
         "Icon": "media-playback-pause",
         "Authors": [
             {
@@ -9,7 +9,7 @@
             }
         ],
         "Id": "desktop-savestate",
-        "Version": "1.0.1",
+        "Version": "1.1.0",
         "License": "MIT",
         "EnabledByDefault": true,
         "Website": "https://github.com/Grayson-Dyer/desktop-savestate"

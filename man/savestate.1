@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.0.1" "User Commands"
+.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.1.0" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -66,6 +66,10 @@ Explain, for every app with a window, whether it is frozen and why (has a window
 this desktop, pinned to all desktops, on the never\-freeze list, kept running with
 Meta+K, freezing in a moment, and so on), with each window's desktop and title. Start
 here whenever something behaves unexpectedly.
+.TP
+.B savestate layout
+Show which desktop each open window will go back to after a restart (see
+\fBRESTORING AFTER A RESTART\fR).
 .TP
 .B savestate pause
 Unfreeze everything and stop freezing until \fBsavestate resume\fR. Useful for a gaming
@@ -234,12 +238,37 @@ where they stopped. Press \fBMeta+K\fR first to keep them running.
 .IP \(bu 2
 If a job's server part was started from a terminal, it belongs to that terminal; if only
 a browser tab showing it freezes, the job itself keeps running.
+.SH RESTORING AFTER A RESTART
+On Wayland, Plasma reopens your apps after a restart but puts every window on one
+desktop, because most apps do not tell it where they were. Desktop Save States fills
+that gap (\(lqdesktop memory\(rq):
+.IP \(bu 2
+It remembers which desktop every window is on (including windows pinned to all
+desktops), in \fI~/.config/desktop\-savestate/layout.json\fR.
+.IP \(bu 2
+For three minutes after you log in, every window Plasma reopens is moved back to the
+desktop it was on. Windows are matched by app and title; if an app reopens several
+windows with generic titles they are placed in their old order, and corrected as soon
+as each window shows its real title. The usual freezing then pauses whatever is not on
+your desktop.
+.IP \(bu 2
+Per\-desktop Floorp copies that were open come back too, each on its own desktop. Turn
+on \(lqOpen previous windows and tabs\(rq in each copy's settings to get their tabs back.
+.IP \(bu 2
+When you log out, restart or shut down, everything is unfrozen first so apps can save
+their state and close normally, and the layout is saved.
+.PP
+Apps only come back if Plasma reopens them: System Settings \(-> Session \(-> Desktop
+Session \(-> \(lqOn login, launch apps that were open\(rq. Windows of apps that are not
+reopened are simply skipped. Turn desktop memory off with
+\fBSAVESTATE_RESTORE_LAYOUT=0\fR (\fBsavestate settings\fR).
 .SH SLEEP, HIBERNATE AND REBOOTS
 \fBSleep\fR keeps everything in RAM, frozen apps included. \fBHibernate\fR
 (\fBsystemctl hibernate\fR, or Hibernate in the power menu) writes everything to disk and
 restores every desktop and every frozen app at the next boot; it needs a disk swap
 partition or file about as large as the RAM in use. A normal reboot or shutdown ends
-frozen apps like any other running program. Apps that compute on the GPU (CUDA and
+frozen apps like any other running program; see \fBRESTORING AFTER A RESTART\fR for
+how windows get back to their desktops. Apps that compute on the GPU (CUDA and
 similar) often do not survive sleep or hibernation cleanly: let GPU jobs finish, or close
 them, first.
 .SH SETTINGS
@@ -251,6 +280,10 @@ time to close menus and fullscreen transitions. Unfreezing is always instant.
 .TP
 .B SAVESTATE_RECLAIM_AFTER=120
 Seconds an app stays frozen before its memory moves to swap. 0 turns this off.
+.TP
+.B SAVESTATE_RESTORE_LAYOUT=1
+Desktop memory: put reopened windows back on their desktops after a restart, and
+reopen per\-desktop Floorp copies. 0 turns this off.
 .SH FILES
 .TP
 .I ~/.config/desktop\-savestate/never\-freeze.txt
@@ -258,6 +291,9 @@ Your never\-freeze list (created from the default on first start).
 .TP
 .I ~/.config/desktop\-savestate/settings.conf
 Your timing settings.
+.TP
+.I ~/.config/desktop\-savestate/layout.json
+Which desktop each window is on (desktop memory).
 .TP
 .I ~/.config/desktop\-savestate/paused
 Exists while freezing is paused.
@@ -316,6 +352,11 @@ image) and report both.
 Nothing freezes at all
 \fBsavestate start\fR shows whether the service and the KWin script are running.
 \fBsavestate log\fR shows what it is doing.
+.TP
+Windows did not go back to their desktops after a restart
+Check that Plasma reopens apps at login (see \fBRESTORING AFTER A RESTART\fR) and that
+\fBsavestate layout\fR lists them before you restart. \fBsavestate log\fR shows a
+\(lqplace\(rq line for every window it moved after login.
 .TP
 "Old home\-folder install found"
 Run \fB/usr/bin/savestate migrate\fR once.

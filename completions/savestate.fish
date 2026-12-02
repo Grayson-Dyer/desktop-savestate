@@ -1,8 +1,9 @@
 # fish completions for savestate (Desktop Save States)
 complete -c savestate -f
-set -l cmds status why pause resume thaw-all exclude settings log start floorp-setup floorp-undo migrate version help
+set -l cmds status why layout pause resume thaw-all exclude settings log start floorp-setup floorp-undo migrate version help
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a status       -d "What's frozen and its memory use"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a why          -d "Why each app is or isn't frozen"
+complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a layout       -d "Where windows go back after a restart"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a pause        -d "Unfreeze everything, stop freezing"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a resume       -d "Start freezing again"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a thaw-all     -d "Emergency: unfreeze everything now"

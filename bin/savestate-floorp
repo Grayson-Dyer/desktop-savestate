@@ -11,8 +11,20 @@ fi
 # shellcheck source=/dev/null
 source "$CONF"   # FLOORP_CMD (array), FLOORP_ROOT, FLOORP_MAIN_NAME, FLOORP_MAIN_DIR
 
-# Which desktop am I on? (1-based position, asked from KWin)
-n=$(/usr/bin/python3 - <<'PY' 2>/dev/null
+n=""
+if [[ "${SAVESTATE_FLOORP_DESKTOP:-}" =~ ^[0-9]+$ ]]; then
+  # Asked for a specific desktop's copy (used when restoring after login)
+  n="$SAVESTATE_FLOORP_DESKTOP"
+elif (( $# == 0 )); then
+  # Just after login Plasma reopens Floorp: hand out the copies that were open last time
+  r=$(busctl --user --timeout=3 call local.savestate /local/savestate local.savestate \
+        FloorpRestoreNext 2>/dev/null)
+  r=${r#s }; r=${r//\"/}
+  [[ "$r" =~ ^[0-9]+$ ]] && n="$r"
+fi
+
+# Otherwise: which desktop am I on? (1-based position, asked from KWin)
+[[ -n "$n" ]] || n=$(/usr/bin/python3 - <<'PY2' 2>/dev/null
 import json, subprocess
 def prop(name):
     r = subprocess.run(["busctl", "--user", "--json=short", "get-property", "org.kde.KWin",
@@ -24,7 +36,7 @@ for pos, did, _name in prop("desktops"):
     if did == cur:
         print(int(pos) + 1)
         break
-PY
+PY2
 )
 [[ "$n" =~ ^[0-9]+$ ]] || n=1
 

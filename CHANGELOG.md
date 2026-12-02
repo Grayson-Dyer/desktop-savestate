@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-01
+
+### Added
+- **Desktop memory:** remembers which desktop every window is on. After you log in, the
+  windows Plasma reopens are moved back to their desktops (Plasma on Wayland puts them
+  all on one), matched by app and title and corrected once each window shows its real
+  title. Per-desktop Floorp copies that were open are reopened on their own desktops.
+- `savestate layout` shows which desktop each window will go back to after a restart.
+- `SAVESTATE_RESTORE_LAYOUT` setting to turn desktop memory off.
+
+### Fixed
+- Everything is unfrozen as soon as KDE starts saving or closing the session, or the
+  machine starts shutting down, so frozen apps can save their state and close normally
+  instead of being killed at the end of logout.
+
 ## [1.0.1] - 2026-12-01
 
 ### Added
@@ -40,6 +55,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Grayson-Dyer/desktop-savestate/commit/8b94cf0

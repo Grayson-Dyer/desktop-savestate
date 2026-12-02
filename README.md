@@ -51,10 +51,14 @@ using, and it never kills or restarts anything.
   so each one pauses on its own.
 - **Handles single-copy apps:** launching an app whose running copy is paused elsewhere
   wakes it, so the new window opens where you are.
+- **Desktop memory:** after a restart, the windows Plasma reopens go back to the desktop
+  they were on (Plasma on Wayland normally piles them all onto one), and per-desktop Floorp
+  copies come back on their own desktops.
 - **Explains itself:** `savestate why` tells you, app by app, why something is or isn't
   paused.
 - **Safe by design:** everything is unfrozen whenever the service stops, updates or is
-  removed. `savestate thaw-all` is the emergency button.
+  removed, and before you log out or shut down so apps can save and close normally.
+  `savestate thaw-all` is the emergency button.
 - **A real package:** pacman-managed, starts at every login, with a man page, fish and bash
   completions, and clean uninstall.
 
@@ -117,6 +121,7 @@ optional.
 |---|---|
 | `savestate` | Show what's paused and how much memory it uses |
 | `savestate why` | Explain why each app is or isn't paused |
+| `savestate layout` | Which desktop each window goes back to after a restart |
 | `savestate pause` / `resume` | Turn pausing off for a while / back on |
 | `savestate thaw-all` | Emergency: unfreeze everything now |
 | `savestate exclude` | Edit the never-freeze list |
@@ -150,7 +155,9 @@ An app is paused only when **all** of these are true:
   service to keep them always on.
 - **GPU work** (AI image generation, rendering) pauses between steps and resumes with an
   identical result. GPU memory stays reserved while paused.
-- **Reboots** end paused apps like any running program; hibernate to keep everything.
+- **Reboots** end paused apps like any running program. Plasma reopens your apps and
+  Desktop Save States puts each window back on its desktop; hibernate to keep everything
+  exactly as it was.
 
 More in the [FAQ](docs/faq.md).
 

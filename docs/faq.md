@@ -11,6 +11,7 @@
 - [Why doesn't my browser freeze?](#why-doesnt-my-browser-freeze)
 - [I launched an app and it opened on a different desktop](#i-launched-an-app-and-it-opened-on-a-different-desktop)
 - [Can frozen apps survive a reboot?](#can-frozen-apps-survive-a-reboot)
+- [After a restart, all my windows opened on one desktop](#after-a-restart-all-my-windows-opened-on-one-desktop)
 - [How much does Desktop Save States itself use?](#how-much-does-desktop-save-states-itself-use)
 - [Does it work on X11, GNOME or other desktops?](#does-it-work-on-x11-gnome-or-other-desktops)
 - [How do I keep one app always running?](#how-do-i-keep-one-app-always-running)
@@ -93,6 +94,17 @@ the window.
 
 Only through hibernation: `systemctl hibernate` writes everything in memory to disk and
 restores it at the next boot. A normal reboot ends frozen apps like any running program.
+
+### After a restart, all my windows opened on one desktop
+
+That's a known limitation of Plasma on Wayland: it reopens your apps but can't tell where
+their windows were, because most apps don't report it. Desktop Save States remembers it
+for them (since version 1.1.0): for three minutes after you log in, each reopened window
+is moved back to its desktop, and per-desktop Floorp copies are reopened on their own
+desktops. Make sure Plasma reopens apps at login (System Settings → Session → Desktop
+Session → "On login, launch apps that were open"), and check what will be restored with
+`savestate layout`. For Floorp, turn on "Open previous windows and tabs" in each copy so
+their tabs come back too.
 
 ### How much does Desktop Save States itself use?
 
