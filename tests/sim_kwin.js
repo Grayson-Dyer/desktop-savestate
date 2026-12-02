@@ -64,6 +64,20 @@ wins.push(pop); workspace.windowAdded.emit(pop);
 assert.strictEqual(calls.filter(c => c[3] === "Place").length, before);
 console.log("placement ok");
 
+// The service says restoring is over: one last question, then never again
+placeAnswer = "done";
+const placesBefore = () => calls.filter(c => c[3] === "Place").length;
+const w1 = W(90, [D1], { resourceClass: "code" });
+wins.push(w1); workspace.windowAdded.emit(w1);
+const n1 = placesBefore();
+const w2 = W(91, [D1], { resourceClass: "konsole" });
+wins.push(w2); workspace.windowAdded.emit(w2);
+w1.captionChanged.emit(); nw.captionChanged.emit();
+assert.strictEqual(placesBefore(), n1, "no Place calls after done");
+assert.deepStrictEqual(w1.desktops, [D1], "done never moves a window");
+assert.ok(JSON.parse(last("Update")[4]).windows.some(w => w[0] === 91), "updates keep flowing");
+console.log("done ok");
+
 workspace.activeWindow = wins[1]; shortcuts["Meta+K"]();
 assert.deepStrictEqual(last("ToggleKeep").slice(4), [20, "floorp"]);
 console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));

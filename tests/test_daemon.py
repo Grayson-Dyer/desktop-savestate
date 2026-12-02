@@ -4,16 +4,32 @@ class Obj:
     def __init__(self,*a,**k): pass
 dbus.service.Object = Obj
 dbus.service.method = lambda *a, **k: (lambda f: f)
-dbus.lowlevel = types.ModuleType("dbus.lowlevel"); dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED = 1
+dbus.lowlevel = types.ModuleType("dbus.lowlevel"); dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED = 1; dbus.lowlevel.HANDLER_RESULT_HANDLED = 0
 dbus.mainloop = types.ModuleType("dbus.mainloop"); glibmod = types.ModuleType("dbus.mainloop.glib")
 glibmod.DBusGMainLoop = lambda **k: None
 timers = []
 gi = types.ModuleType("gi"); repo = types.ModuleType("gi.repository")
 delay_timers = []
 save_timers = []
+reclaim_timers = []
+_timer_ids = {}
+def _add_timer(lst, f, *args):
+    """Fake GLib timer: kept in a list the test can fire; returns an id like GLib."""
+    call = lambda: f(*args)
+    lst.append(call)
+    _timer_ids[len(_timer_ids) + 1] = (lst, call)
+    return len(_timer_ids)
+def _remove_timer(i):
+    lst, call = _timer_ids.get(i, (None, None))
+    if lst is not None and call in lst:
+        lst.remove(call)
+    return True
+def _which(f):
+    return {"_save_now": save_timers, "_queue_reclaim": reclaim_timers}.get(f.__name__, timers)
 repo.GLib = types.SimpleNamespace(
-    timeout_add_seconds=lambda s, f: (save_timers if getattr(f, "__name__", "") == "_save_now" else timers).append(f),
-    timeout_add=lambda ms, f: delay_timers.append(f), idle_add=lambda f, *a: f(*a), SOURCE_REMOVE=False)
+    timeout_add_seconds=lambda s, f, *a: _add_timer(_which(f), f, *a),
+    timeout_add=lambda ms, f, *a: _add_timer(delay_timers, f, *a),
+    idle_add=lambda f, *a: f(*a), source_remove=_remove_timer, SOURCE_REMOVE=False)
 for n,m in {"dbus":dbus,"dbus.lowlevel":dbus.lowlevel,"dbus.service":dbus.service,"dbus.mainloop":dbus.mainloop,"dbus.mainloop.glib":glibmod,"gi":gi,"gi.repository":repo}.items():
     sys.modules[n]=m
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
@@ -234,19 +250,20 @@ assert d.place(601, "code", "x", "{n1}", False) == "", "never placed twice"
 assert d.place(601, "code", "notes.md - blog - Visual Studio Code", "{n1}", True) == "id4"
 assert d.place(601, "code", "main.py - api - Visual Studio Code", "{n2}", True) == "id2"
 assert d.place(601, "code", "main.py - api - Visual Studio Code", "{n2}", True) == "", "settled"
-assert d.place(602, "Konsole", "~ : fish", "{k}", False) == "all"
-assert d.place(603, "floorp", "Floorp", "{f}", False) == "id3", "Floorp copy 3 goes to desktop 3"
 assert d.place(601, "gimp", "x", "{g}", False) == "", "unknown app stays put"
 lt = d.layout_text(); print(lt)
 assert "Putting reopened windows back" in lt
+# Floorp: Plasma reopens it once -> copy 3; then nothing left to hand out
+assert d.floorp_restore_next() == "3" and d.floorp_restore_next() == ""
+assert d.place(602, "Konsole", "~ : fish", "{k}", False) == "all"
+assert d.place(603, "floorp", "Floorp", "{f}", False) == "id3", "Floorp copy 3 goes to desktop 3"
+# every remembered window is back: restoring stops early and tells KWin to stop asking
+assert d.place(601, "gimp", "x", "{g2}", False) == "done" and d.restore["until"] == 0.0
 # desktops recreated with new ids: same position is used
 d.restore["saved_desktops"] = DESKS
 d.desktops_now[:] = [["n1", "Desktop 1"], ["n2", "Desktop 2"], ["n3", "Desktop 3"], ["n4", "Desktop 4"]]
 assert d.target_for({"desktops": ["id4"], "all": False}) == "n4"
 d.desktops_now[:] = DESKS
-# Floorp: Plasma reopens it once -> copy 3; then nothing left to hand out
-d.restore["claimed"] = set()
-assert d.floorp_restore_next() == "3" and d.floorp_restore_next() == ""
 # copies Plasma didn't reopen are relaunched (only if they aren't running)
 fr = tempfile.mkdtemp(); os.makedirs(f"{fr}/main"); os.makedirs(f"{fr}/savestate-profiles/desktop-2"); os.makedirs(f"{fr}/savestate-profiles/desktop-4")
 open(d.FLOORP_CONF, "w").write(f"FLOORP_CMD=(floorp)\nFLOORP_ROOT='{fr}'\nFLOORP_MAIN_NAME='x'\nFLOORP_MAIN_DIR='{fr}/main'\n")
@@ -265,10 +282,120 @@ os.makedirs(os.path.expanduser("~/.config"), exist_ok=True)
 open(os.path.expanduser("~/.config/ksmserverrc"), "w").write("[General]\nloginMode=emptySession\n")
 os.remove(out); d.restore.update(floorp=[2], claimed=set()); d.launch_missing_floorp(); _t.sleep(0.3)
 assert not os.path.exists(out), "no relaunch when Plasma starts with an empty session"
-# restore window over: nothing gets moved any more
-clock[0] += 500
-assert d.place(601, "code", "main.py - api - Visual Studio Code", "{late}", False) == ""
+# restore window over: nothing gets moved any more, and KWin is told to stop asking
+d.restore["until"] = clock[0] + 100; clock[0] += 500
+assert d.place(601, "code", "main.py - api - Visual Studio Code", "{late}", False) == "done"
 # turned off in settings
 d.RESTORE = False; os.remove(d.RESTORED_MARK); d.restore["pool"] = []; d.load_restore(); assert d.restore["pool"] == []
 print("desktop memory OK")
+
+# --- 1.1.1: the performance changes keep behaviour -------------------------------
+import time as _time
+d.RESTORE = True
+# never-freeze list: cached, but picks up every edit
+opened = []
+_real_open = open
+d.__dict__["open"] = lambda *a, **k: (opened.append(str(a[0])), _real_open(*a, **k))[1]
+_real_open(d.EXCLUDE_FILE, "w").write("alpha\n"); assert d.exclusions() == ["alpha"]
+opened.clear(); d.exclusions(); d.exclusions()
+assert d.EXCLUDE_FILE not in opened, "an unchanged list is not read again"
+_real_open(d.EXCLUDE_FILE, "w").write("alpha\nbeta\n"); assert d.exclusions() == ["alpha", "beta"]
+_time.sleep(0.02); _real_open(d.EXCLUDE_FILE, "w").write("gamma\nbeta\n"); assert d.exclusions() == ["gamma", "beta"], "same-size edit"
+os.remove(d.EXCLUDE_FILE); assert d.exclusions() == []
+_real_open(d.EXCLUDE_FILE, "w").write("vesktop\n"); assert d.exclusions() == ["vesktop"]
+del d.__dict__["open"]
+
+# each process is looked up once per update, shared by tracking and freezing
+lookups = []; _scope = d.scope_of
+d.scope_of = lambda pid: (lookups.append(pid), _scope(pid))[1]
+for n in list(d.frozen): d.set_frozen(n, False)
+d.frozen.clear(); d.pending.clear(); d.FREEZE_DELAY = 0
+W3 = [[501, False, "Desktop 2", "code", "a", "normal", False, ["id2"], "{c1}"],
+      [501, False, "Desktop 2", "code", "", "popup", False, ["id2"], "{c2}"],
+      [502, True, "Desktop 1", "konsole", "~", "normal", False, ["id1"], "{k1}"],
+      [503, False, "Desktop 3", "floorp", "x", "normal", False, ["id3"], "{f1}"]]
+def on(desk, wins):
+    """The windows as KWin would report them while you're on `desk` (an id)."""
+    return [[w[0], w[2] == "All desktops" or desk in w[7]] + w[2:] for w in wins]
+def go(desk):
+    upd2(dict(DESKS)[desk], on(desk, W3))
+lookups.clear(); go("id1")
+assert sorted(lookups) == [501, 502, 503], lookups
+
+# desktop parts: looked for right before a freeze, not on every update
+scans = []; _crit = d.critical_in
+d.critical_in = lambda name: (scans.append(name), _crit(name))[1]
+assert fz("app-code-9.scope") == "1"
+scans.clear(); go("id1"); go("id1")
+assert scans == [], "already frozen: no rescans"
+go("id2"); go("id1")                                  # back to code's desktop, then away again
+assert scans.count("app-code-9.scope") == 1 and fz("app-code-9.scope") == "1"
+# an app found to contain a desktop part is never frozen, not rescanned, and forgotten when it closes
+go("id3"); assert fz("app-floorp-desktop-3-777.scope") == "0"     # you visit Floorp's desktop...
+_real_open(os.path.join(tmp, "app-floorp-desktop-3-777.scope", "cgroup.procs"), "w").write(f"{os.getpid()}\n")
+d.CRITICAL.add(_real_open(f"/proc/{os.getpid()}/comm").read().strip())
+scans.clear(); go("id1")
+assert "app-floorp-desktop-3-777.scope" in d.protected and fz("app-floorp-desktop-3-777.scope") == "0"
+scans.clear(); go("id1"); go("id2"); go("id1")
+assert "app-floorp-desktop-3-777.scope" not in scans and fz("app-floorp-desktop-3-777.scope") == "0"
+shutil.rmtree(os.path.join(tmp, "app-floorp-desktop-3-777.scope")); go("id1")
+assert "app-floorp-desktop-3-777.scope" not in d.protected
+d.critical_in = _crit; d.scope_of = _scope
+
+# moving memory to swap: one timer per freeze, stale timers ignored, nothing polls
+assert "time.sleep(10)" not in _real_open("lib/desktop-savestate-daemon").read()
+_real_open(d.EXCLUDE_FILE, "w").write("vesktop\nkonsole\n")   # as by default: Konsole never freezes
+for n in list(d.frozen): d.set_frozen(n, False)
+d.frozen.clear(); reclaim_timers.clear(); d.RECLAIM_AFTER = 120
+go("id1"); assert fz("app-code-9.scope") == "1" and len(reclaim_timers) == 1
+first = reclaim_timers.pop()
+clock[0] += 1; go("id2"); clock[0] += 1; go("id1")   # thawed, frozen again
+assert len(reclaim_timers) == 1
+first(); assert d.reclaim_queue.empty(), "timer from an earlier freeze does nothing"
+reclaim_timers.pop()(); assert d.reclaim_queue.get_nowait() == "app-code-9.scope"
+d.frozen["app-code-9.scope"]["reclaimed"] = True
+d.RECLAIM_AFTER = 0; clock[0] += 1; go("id2"); go("id1")
+assert reclaim_timers == [], "swap turned off: no timers"
+d.RECLAIM_AFTER = 120
+
+# layout.json: soon after real changes, later for title-only changes, never for nothing
+save_timers.clear(); d.save_timer.update(id=0, due=0.0); go("id1")
+if save_timers: save_timers.pop()()
+d.save_timer.update(id=0, due=0.0)
+go("id1"); assert save_timers == [], "nothing changed: no write planned"
+retitled = on("id1", W3); retitled[0][4] = "a - new title"
+upd2("Desktop 1", retitled)
+assert len(save_timers) == 1 and round(d.save_timer["due"] - clock[0]) == d.SAVE_LATER
+moved = [list(w) for w in retitled]; moved[0][7] = ["id4"]; moved[0][2] = "Desktop 4"
+upd2("Desktop 1", moved)
+assert len(save_timers) == 1 and round(d.save_timer["due"] - clock[0]) == d.SAVE_SOON, "earlier write replaces the later one"
+os.remove(d.LAYOUT_FILE); save_timers.pop()()
+assert d.save_timer["id"] == 0 and json.load(_real_open(d.LAYOUT_FILE))["windows"]
+
+# restore: nothing to do -> not started; all windows back -> ends early and says "done"
+if os.path.exists(d.RESTORED_MARK): os.remove(d.RESTORED_MARK)
+d.restore.update(until=0.0, pool=[], saved_desktops=[], floorp=[], claimed=set(), assigned={})
+_real_open(d.LAYOUT_FILE, "w").write(json.dumps({"session_end": 1, "desktops": DESKS, "windows": []}))
+d.load_restore(); assert d.restore["until"] == 0.0
+assert d.place(601, "code", "x", "{q}", False) == "done"
+os.remove(d.RESTORED_MARK)
+_real_open(d.LAYOUT_FILE, "w").write(json.dumps({"session_end": 1, "desktops": DESKS, "windows": [
+    {"cls": "konsole", "title": "~ : fish", "desktops": [], "all": True, "floorp": None, "removed_at": None, "order": 1},
+    {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 2}]}))
+d.load_restore(); assert d.restore["until"] > clock[0]
+assert d.place(602, "konsole", "~ : fish", "{k9}", False) == "all"
+assert d.place(601, "code", "Visual Studio Code", "{c9}", False) == "id2"     # a guess: keep going
+assert d.restore["until"] > clock[0] and d.place(601, "gimp", "x", "{g9}", False) == ""
+assert d.place(601, "code", "api", "{c9}", True) == "id2"                       # guess confirmed
+assert d.place(601, "gimp", "x", "{g10}", False) == "done" and d.restore["until"] == 0.0
+assert d.floorp_restore_next() == ""
+# the logout listener must never let the D-Bus library answer (monitors may not send)
+msg = types.SimpleNamespace(get_interface=lambda: "org.kde.KWin.Session", get_member=lambda: "aboutToSaveSession",
+                            get_args_list=lambda: ["x"])
+assert d.on_monitor_message(None, msg) == dbus.lowlevel.HANDLER_RESULT_HANDLED
+other = types.SimpleNamespace(get_interface=lambda: "org.example.Other", get_member=lambda: "Foo", get_args_list=lambda: [])
+assert d.on_monitor_message(None, other) == dbus.lowlevel.HANDLER_RESULT_HANDLED
+assert "set_exit_on_disconnect(False)" in _real_open("lib/desktop-savestate-daemon").read()
+d.session_ending(False)
+print("performance changes OK")
 print("daemon tests OK")

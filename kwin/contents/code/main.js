@@ -76,7 +76,8 @@ function sync() {
 
 // ---- Putting reopened windows back on their desktop after login ----------------
 
-const asked = {};   // window id -> how many times we asked where it belongs
+const asked = {};       // window id -> how many times we asked where it belongs
+let restoring = true;   // until the service answers "done" (then we never ask again)
 
 function desktopById(id) {
     const ds = workspace.desktops || [];
@@ -85,6 +86,10 @@ function desktopById(id) {
 }
 
 function applyPlacement(w, answer) {
+    if (answer === "done") {        // nothing left to put back after login
+        restoring = false;
+        return;
+    }
     if (!answer || typeof answer !== "string") return;   // "" = leave it where it is
     try {
         if (answer === "all") {
@@ -99,7 +104,7 @@ function applyPlacement(w, answer) {
 }
 
 function askPlace(w, refine) {
-    if (!w || !w.normalWindow || !(w.pid > 0)) return;
+    if (!restoring || !w || !w.normalWindow || !(w.pid > 0)) return;
     const id = winId(w);
     const n = asked[id] || 0;
     if (n >= 3) return;          // first sighting + up to two title updates
@@ -127,7 +132,7 @@ registerShortcut("DesktopSaveStateKeep", "Desktop Save States: keep this app run
 workspace.windowList().forEach(watch);
 workspace.windowAdded.connect(function (w) {
     watch(w);
-    if (w && w.normalWindow) {
+    if (restoring && w && w.normalWindow) {
         askPlace(w, false);
         // Apps often set their real title a moment after opening; that helps
         // tell several windows of the same app apart.

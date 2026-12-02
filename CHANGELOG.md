@@ -6,6 +6,30 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-01
+
+### Changed
+Faster and lighter, with no change in behaviour:
+- About two thirds fewer file reads on every desktop switch: each process is looked up once
+  per update, the never-freeze list is only re-read when it changes, and the check for
+  desktop parts runs right before an app is frozen instead of on every update.
+- No background polling: memory is moved to swap by a worker that sleeps until an app has
+  been frozen long enough (it used to wake up every 10 seconds).
+- `layout.json` is written within 5 seconds when windows open, close or move; title-only
+  changes wait up to a minute (browsers retitle constantly).
+- After login, restoring ends as soon as every remembered window is back, and the KWin
+  script then stops asking about new windows.
+- `savestate status` reads files directly instead of starting three helper programs per
+  app (about 17 times faster with 40 apps open).
+- The Floorp launcher finds the current desktop without starting Python.
+
+### Fixed
+- The service crashed whenever KDE started saving or ending the session (logout, restart,
+  "Save session"): its logout listener let the D-Bus library answer a message it was only
+  meant to observe, so the bus dropped the connection and the service exited. systemd
+  restarted it, but without knowing the session was ending, so it could freeze apps again
+  during logout. Found by the new integration test, which now runs on every push.
+
 ## [1.1.0] - 2026-12-01
 
 ### Added
@@ -55,7 +79,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Grayson-Dyer/desktop-savestate/commit/8b94cf0

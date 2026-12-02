@@ -16,8 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install linters
-        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck mandoc
+      - name: Install linters and D-Bus
+        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck mandoc dbus python3-dbus python3-gi
 
       - name: Daemon tests
         run: python3 tests/test_daemon.py
@@ -32,9 +32,13 @@ jobs:
         run: |
           shellcheck bin/savestate bin/savestate-floorp completions/savestate.bash
           shellcheck -s bash -e SC2034 desktop-savestate.install
+          shellcheck -e SC2016,SC2086,SC2034 tests/integration.sh
 
       - name: Man page lint
         run: mandoc -Tlint -Wwarning man/savestate.1
+
+      - name: Integration test (real service on a real D-Bus session)
+        run: dbus-run-session -- tests/integration.sh
 
   package:
     name: Build Arch package

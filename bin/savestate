@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.1.0
+VERSION=1.1.1
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -129,12 +129,20 @@ case "${1:-status}" in
     fi
     n=0
     printf '%-60s %12s %12s\n' "FROZEN APP" "IN RAM" "SWAPPED"
+    # Plain bash reads (no grep/cat per app), so this stays instant with many apps.
     for d in "$APP_SLICE"/*/; do
-      grep -qx 'frozen 1' "$d/cgroup.events" 2>/dev/null || continue
+      [[ -r "$d/cgroup.events" ]] || continue
+      is_frozen=0
+      while read -r key val; do
+        [[ "$key" == frozen ]] && is_frozen=$val
+      done < "$d/cgroup.events"
+      [[ "$is_frozen" == 1 ]] || continue
       n=$((n + 1))
-      ram=$(( $(cat "$d/memory.current" 2>/dev/null || echo 0) / 1048576 ))
-      sw=$(( $(cat "$d/memory.swap.current" 2>/dev/null || echo 0) / 1048576 ))
-      printf '%-60s %8s MiB %8s MiB\n' "$(basename "$d")" "$ram" "$sw"
+      ram=0; sw=0
+      read -r ram 2>/dev/null < "$d/memory.current"
+      read -r sw 2>/dev/null < "$d/memory.swap.current"
+      name=${d%/}
+      printf '%-60s %8s MiB %8s MiB\n' "${name##*/}" "$(( ram / 1048576 ))" "$(( sw / 1048576 ))"
     done
     [ "$n" -eq 0 ] && echo "(nothing frozen right now)"
     ;;

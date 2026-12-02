@@ -2,7 +2,7 @@ PREFIX  ?= /usr
 DESTDIR ?=
 PKG      = desktop-savestate
 
-.PHONY: install uninstall test
+.PHONY: install uninstall test integration
 
 install:
 	install -Dm755 bin/savestate                $(DESTDIR)$(PREFIX)/bin/savestate
@@ -29,3 +29,7 @@ install:
 test:
 	python3 tests/test_daemon.py
 	@if command -v node >/dev/null; then node tests/sim_kwin.js; else echo "(node not installed: skipped KWin script simulation)"; fi
+
+# The real service on a private D-Bus session (needs python-dbus, python-gobject, dbus)
+integration:
+	dbus-run-session -- tests/integration.sh

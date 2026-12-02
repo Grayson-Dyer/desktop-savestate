@@ -31,6 +31,7 @@ import errno
 import fcntl
 import json
 import os
+import queue
 import re
 import shutil
 import signal
@@ -100,16 +101,20 @@ recheck_armed = False
 grace = {}         # app id -> monotonic time its wake-up grace ends
 kept = set()       # scopes you told to keep running with Meta+K (until they close)
 session_bus = None
-# last report from KWin: (pid, on_current, desktops, class, caption, main, kind, fullscreen)
+# last report from KWin: (pid, on_current, desktops, class, caption, main, kind,
+# fullscreen, desktop_ids, window_id)
 last_windows = []
 last_current = ""
-warned = set()     # scopes we already logged as "contains a desktop component"
+protected = set()  # app groups found to contain a piece of the desktop: never frozen
 lock = threading.RLock()
+reclaim_queue = queue.Queue()   # frozen apps whose memory should move to swap now
 
 desktops_now = []  # [[id, name], ...] in KWin's order
 tracked = {}       # window id -> {cls, title, desktops, all, floorp, removed_at, order}
 order_counter = [0]
-save_armed = [False]
+save_timer = {"id": 0, "due": 0.0}   # the pending write of layout.json, if any
+SAVE_SOON = 5      # seconds: windows opened, closed or moved
+SAVE_LATER = 60    # seconds: only titles changed (browsers retitle constantly)
 session_end = [None]   # wall-clock time KDE started closing the session
 ending = {"until": 0.0}
 restore = {"until": 0.0, "pool": [], "saved_desktops": [], "floorp": [],
@@ -137,13 +142,22 @@ def mib(n):
     return f"{n / 1048576:.0f} MiB"
 
 
+_exclusions = {"key": None, "words": []}
+
+
 def exclusions():
+    """Words from the never-freeze list, re-read only when the file changes."""
     try:
-        with open(EXCLUDE_FILE) as f:
-            return [ln.strip().lower() for ln in f
-                    if ln.strip() and not ln.lstrip().startswith("#")]
+        st = os.stat(EXCLUDE_FILE)
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)
+        if key != _exclusions["key"]:
+            with open(EXCLUDE_FILE) as f:
+                _exclusions["words"] = [ln.strip().lower() for ln in f
+                                        if ln.strip() and not ln.lstrip().startswith("#")]
+            _exclusions["key"] = key
     except FileNotFoundError:
-        return []
+        _exclusions.update(key=None, words=[])
+    return _exclusions["words"]
 
 
 def app_id(name):
@@ -175,6 +189,11 @@ def scope_of(pid):
             return parse_scope(f.read())
     except OSError:
         return None
+
+
+def scopes_by_pid(windows):
+    """Each window's app group, looking every process up only once."""
+    return {pid: scope_of(pid) for pid in {w[0] for w in windows}}
 
 
 def cgroup_tail(pid):
@@ -296,7 +315,7 @@ def normalize(payload):
     return cur, out, desks
 
 
-def apply(windows):
+def apply(windows, scopes=None):
     global last_windows
     with lock:
         last_windows = windows
@@ -309,28 +328,23 @@ def apply(windows):
                 thaw_ours("session ending")
             pending.clear()
             return
+        if scopes is None:
+            scopes = scopes_by_pid(windows)
         excl = exclusions()
         now = time.monotonic()
-        awake = {a for a, t in grace.items() if t > now}
-        kept.intersection_update(n for n in list(kept) if os.path.isdir(os.path.join(APP_SLICE, n)))
+        for a in [a for a, t in grace.items() if t <= now]:
+            del grace[a]                      # wake-up grace is over
+        for gone in [n for n in kept | protected if not os.path.isdir(os.path.join(APP_SLICE, n))]:
+            kept.discard(gone)                # app closed: forget it
+            protected.discard(gone)
         visible, hidden = set(), set()
         for pid, on_current, *_ in windows:
-            name = scope_of(pid)
-            if name is None or name in kept or any(x in name.lower() for x in excl):
+            name = scopes[pid]
+            if name is None or name in kept or name in protected or any(x in name.lower() for x in excl):
                 continue
             (visible if on_current else hidden).add(name)
         # An app is frozen only if it has windows and none of them is on this desktop.
-        target = set()
-        for n in hidden - visible:
-            if app_id(n) in awake:
-                continue
-            comp = critical_in(n)
-            if comp:
-                if n not in warned:
-                    warned.add(n)
-                    log(f"skip   {n}  (contains {comp}, part of your desktop: never frozen)")
-                continue
-            target.add(n)
+        target = {n for n in hidden - visible if app_id(n) not in grace}
         # Thaw first so the desktop you just switched to comes back instantly.
         for name in [n for n in frozen if n not in target]:
             set_frozen(name, False)
@@ -348,8 +362,16 @@ def apply(windows):
                 waiting = True  # give it a moment to close menus/transitions
                 continue
             del pending[name]
+            # Look for desktop parts right before freezing. A frozen app can't start
+            # anything new, so there's no need to look again while it stays frozen.
+            comp = critical_in(name)
+            if comp:
+                protected.add(name)
+                log(f"skip   {name}  (contains {comp}, part of your desktop: never frozen)")
+                continue
             if set_frozen(name, True):
                 frozen[name] = {"since": now, "reclaimed": False}
+                schedule_reclaim(name, now)
                 log(f"freeze {name}")
         if waiting:
             arm_recheck()
@@ -435,21 +457,30 @@ def reclaim(name):
     log(f"swap   {name}  {mib(before)} -> {mib(after)} in RAM")
 
 
+def schedule_reclaim(name, since):
+    """Move a frozen app's memory to swap once it has stayed frozen RECLAIM_AFTER seconds."""
+    if RECLAIM_AFTER > 0:
+        GLib.timeout_add_seconds(RECLAIM_AFTER, _queue_reclaim, name, since)
+
+
+def _queue_reclaim(name, since):
+    with lock:
+        state = frozen.get(name)
+        # Still the same freeze (not thawed and frozen again meanwhile)?
+        if state and state["since"] == since and not state["reclaimed"]:
+            reclaim_queue.put(name)
+    return GLib.SOURCE_REMOVE
+
+
 def reclaimer():
-    try:  # run memory pushing at low priority so it never competes with you
+    """Worker thread that moves memory to swap, one app at a time, at low priority
+    so it never competes with you. It sleeps until there is work: no polling."""
+    try:
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
     except OSError:
         pass
     while True:
-        time.sleep(10)
-        if RECLAIM_AFTER <= 0:
-            continue
-        now = time.monotonic()
-        with lock:
-            due = [n for n, s in frozen.items()
-                   if not s["reclaimed"] and now - s["since"] >= RECLAIM_AFTER]
-        for n in due:
-            reclaim(n)
+        reclaim(reclaim_queue.get())
 
 
 def short(s, n=34):
@@ -530,14 +561,19 @@ def explain():
 # windows back after you log in.
 # ---------------------------------------------------------------------------
 
-def arm_save():
-    if not save_armed[0]:
-        save_armed[0] = True
-        GLib.timeout_add_seconds(5, _save_now)
+def schedule_save(delay):
+    """Write layout.json in `delay` seconds; an earlier planned write wins."""
+    due = time.monotonic() + delay
+    if save_timer["id"]:
+        if save_timer["due"] <= due:
+            return
+        GLib.source_remove(save_timer["id"])
+    save_timer["id"] = GLib.timeout_add_seconds(delay, _save_now)
+    save_timer["due"] = due
 
 
 def _save_now():
-    save_armed[0] = False
+    save_timer["id"] = 0
     save_layout()
     return GLib.SOURCE_REMOVE
 
@@ -557,39 +593,46 @@ def save_layout():
         log(f"[warn] couldn't save {LAYOUT_FILE}: {e}")
 
 
-def track(windows, desks):
+def track(windows, desks, scopes=None):
     """Keep the remembered layout in step with what KWin reports."""
     if desks:
         desktops_now[:] = desks
+    if scopes is None:
+        scopes = scopes_by_pid(windows)
     now = time.time()
-    changed = False
+    moved = renamed = False            # moved: opened/closed/changed desktop; renamed: title only
     seen = set()
     for pid, _vis, label, cls, cap, _main, kind, _full, ids, wid in windows:
         if kind != "normal" or not wid:
             continue
         seen.add(wid)
-        m = FLOORP_SCOPE_RE.match(scope_of(pid) or "")
-        info = {"cls": cls.lower(), "title": cap, "desktops": list(ids),
-                "all": label == "All desktops", "floorp": int(m.group(1)) if m else None}
+        m = FLOORP_SCOPE_RE.match(scopes.get(pid) or "")
+        where = {"cls": cls.lower(), "desktops": list(ids), "all": label == "All desktops",
+                 "floorp": int(m.group(1)) if m else None}
         e = tracked.get(wid)
         if e is None:
             order_counter[0] += 1
-            tracked[wid] = dict(info, removed_at=None, order=order_counter[0])
-            changed = True
-        elif e["removed_at"] is not None or any(e.get(k) != v for k, v in info.items()):
-            e.update(info, removed_at=None)
-            changed = True
+            tracked[wid] = dict(where, title=cap, removed_at=None, order=order_counter[0])
+            moved = True
+        elif e["removed_at"] is not None or any(e.get(k) != v for k, v in where.items()):
+            e.update(where, title=cap, removed_at=None)
+            moved = True
+        elif e["title"] != cap:
+            e["title"] = cap
+            renamed = True
     for wid, e in tracked.items():
         if wid not in seen and e["removed_at"] is None:
             e["removed_at"] = now      # closed (or the session is ending)
-            changed = True
+            moved = True
     if session_end[0] is None:         # forget windows you closed a while ago
         for wid in [w for w, e in tracked.items()
                     if e["removed_at"] is not None and now - e["removed_at"] > CLOSED_KEEP]:
             del tracked[wid]
-            changed = True
-    if changed:
-        arm_save()
+            moved = True
+    if moved:
+        schedule_save(SAVE_SOON)
+    elif renamed:
+        schedule_save(SAVE_LATER)
 
 
 def load_restore():
@@ -616,6 +659,9 @@ def load_restore():
         ra = e.get("removed_at")
         if ra is None or end - ra <= CLOSED_KEEP:
             pool.append(dict(e, used=False))
+    if not pool:
+        log("restore: nothing to put back")
+        return
     restore["pool"] = pool
     restore["saved_desktops"] = data.get("desktops") or []
     restore["floorp"] = sorted({e["floorp"] for e in pool if e.get("floorp")})
@@ -653,11 +699,25 @@ def target_for(e):
     return want[0] if want and not ids_now else ""
 
 
+def restore_active():
+    """Still putting reopened windows back? Ends after RESTORE_WINDOW, or as soon as
+    every remembered window is back and no guess is waiting for its real title."""
+    if time.monotonic() > restore["until"]:
+        return False
+    unfinished = any(not e["used"] for e in restore["pool"]) or \
+        any(score < 3 for _e, score in restore["assigned"].values())
+    if not unfinished:
+        restore["until"] = 0.0
+        log("restore: every remembered window is back in place")
+    return unfinished
+
+
 def place(pid, cls, title, wid, refine):
-    """Where should this newly opened window go? "" = leave it."""
+    """Where should this newly opened window go? A desktop id, "all", "" (leave it)
+    or "done" (restoring is over: the KWin script stops asking)."""
     with lock:
-        if time.monotonic() > restore["until"]:
-            return ""
+        if not restore_active():
+            return "done"
         m = FLOORP_SCOPE_RE.match(scope_of(int(pid)) or "")
         if m:                          # a per-desktop Floorp copy: its desktop is in its name
             if refine:
@@ -712,7 +772,7 @@ def desktop_name(did):
 def floorp_restore_next():
     """Plasma is reopening Floorp after login: hand out the copies that were open."""
     with lock:
-        if time.monotonic() > restore["until"]:
+        if not restore_active():
             return ""
         for n in restore["floorp"]:
             if n not in restore["claimed"]:
@@ -806,7 +866,10 @@ def session_ending(on, why=""):
 
 
 def on_monitor_message(_conn, msg):
-    """Calls ksmserver makes to KWin while saving or ending the session."""
+    """Calls ksmserver makes to KWin while saving or ending the session.
+    We only listen in: every message must be reported as handled, otherwise the
+    D-Bus library answers it, and a listening ("monitor") connection that sends
+    anything is disconnected by the bus."""
     try:
         if msg.get_interface() == "org.kde.KWin.Session":
             member, args = msg.get_member(), msg.get_args_list()
@@ -817,7 +880,7 @@ def on_monitor_message(_conn, msg):
                 GLib.idle_add(session_ending, True, "saving" if member != "quit" else "ending")
     except Exception as e:
         log(f"[warn] session monitor: {e!r}")
-    return dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED
+    return dbus.lowlevel.HANDLER_RESULT_HANDLED
 
 
 def on_prepare_shutdown(starting, *_):
@@ -834,6 +897,7 @@ def watch_session_end():
         log(f"[warn] can't watch for shutdown ({e})")
     try:  # KDE logout / restart from the menu
         mon = dbus.SessionBus(private=True)
+        mon.set_exit_on_disconnect(False)   # losing this connection must not stop the service
         mon.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus",
                           "org.freedesktop.DBus.Monitoring", "BecomeMonitor", "asu",
                           (["type='method_call',interface='org.kde.KWin.Session'"], 0))
@@ -880,8 +944,9 @@ class SaveState(dbus.service.Object):
             cur, wins, desks = normalize(json.loads(str(payload)))
             with lock:
                 last_current = cur
-                track(wins, desks)
-                apply(wins)
+                scopes = scopes_by_pid(wins)
+                track(wins, desks, scopes)
+                apply(wins, scopes)
         except Exception as e:  # never let a bad message kill the daemon
             log(f"[error] {e!r}")
 
@@ -958,7 +1023,8 @@ def main():
     monitor = watch_session_end()  # noqa: F841 (keep the connection alive)
     if restore["floorp"]:
         GLib.timeout_add_seconds(FLOORP_RELAUNCH_AFTER, launch_missing_floorp)
-    threading.Thread(target=reclaimer, daemon=True).start()
+    if RECLAIM_AFTER > 0:
+        threading.Thread(target=reclaimer, daemon=True).start()
     loop = GLib.MainLoop()
 
     def stop():

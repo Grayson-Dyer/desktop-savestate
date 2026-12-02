@@ -9,7 +9,7 @@
             }
         ],
         "Id": "desktop-savestate",
-        "Version": "1.1.0",
+        "Version": "1.1.1",
         "License": "MIT",
         "EnabledByDefault": true,
         "Website": "https://github.com/Grayson-Dyer/desktop-savestate"

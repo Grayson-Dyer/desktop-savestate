@@ -27,13 +27,14 @@ If something is stuck, `savestate thaw-all` unfreezes everything right away.
 | `share/` | Default never-freeze list and settings template |
 | `man/savestate.1` | The manual |
 | `docs/` | How-it-works guide and FAQ |
-| `tests/` | Daemon tests (no real cgroups or D-Bus needed) and a KWin script simulation |
+| `tests/` | Daemon unit tests, a KWin script simulation, and an integration test that runs the real service on a private D-Bus bus |
 | `PKGBUILD`, `desktop-savestate.install`, `Makefile` | Arch packaging |
 
 ## Development
 
 ```sh
 make test          # daemon tests + KWin script simulation (needs python3; node optional)
+make integration   # the real service on a private D-Bus session (~20 s)
 makepkg -si        # build and install your working copy as a package
 savestate log      # watch the service while you try things
 ```
