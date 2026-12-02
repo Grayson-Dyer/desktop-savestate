@@ -28,6 +28,7 @@ install:
 
 test:
 	python3 tests/test_daemon.py
+	tests/launcher.sh
 	@if command -v node >/dev/null; then node tests/sim_kwin.js; else echo "(node not installed: skipped KWin script simulation)"; fi
 
 # The real service on a private D-Bus session (needs python-dbus, python-gobject, dbus)

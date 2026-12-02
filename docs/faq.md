@@ -99,13 +99,21 @@ restores it at the next boot. A normal reboot ends frozen apps like any running 
 
 That's a known limitation of Plasma on Wayland: it reopens your apps but can't tell where
 their windows were, because most apps don't report it. Desktop Save States remembers it
-for them (since version 1.1.0): for three minutes after you log in, each reopened window
-is moved back to its desktop, and per-desktop Floorp copies are reopened on their own
-desktops. Make sure Plasma reopens apps at login (System Settings → Session → Desktop
-Session → "On login, launch apps that were open"), and check what will be restored with
-`savestate layout`. For Floorp, turn on "Open previous windows and tabs" in each copy so
-their tabs come back too. If windows still don't go back, run `savestate doctor`: its
-"restore at login" line says what happened.
+for them (since version 1.1.0): for a minute and a half after you log in, each reopened
+window is moved back to its desktop, and per-desktop Floorp copies are reopened on their
+own desktops, in the background and with their tabs. Make sure Plasma reopens apps at
+login (System Settings → Session → Desktop Session → "On login, launch apps that were
+open"), and check what will be restored with `savestate layout`. Desktop 1's Floorp is
+your original profile: turn on "Open previous windows and tabs" in its settings (General →
+Startup) so its tabs come back too. If windows still don't go back, run `savestate
+doctor`: its "restore at login" line says what happened.
+
+### A window I opened right after logging in jumped to another desktop
+
+During the minute and a half after login, a window you open yourself can be taken for one
+that's being restored, if the same app had a window on another desktop last time (two
+terminals with generic titles, say). Move it back with right-click on its title bar → Move
+to Desktop; once `savestate doctor` says the restore has finished, nothing is moved.
 
 ### How much does Desktop Save States itself use?
 

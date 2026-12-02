@@ -6,6 +6,30 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-01
+
+### Fixed
+- **Updating in the middle of a session could move windows you had just opened.** The
+  first start after updating to 1.1.2 took the running session for a new login and put the
+  old layout back. Windows are now only restored right after a real login: the service
+  checks how long ago KWin started.
+- **A restored Floorp copy could pull you to its desktop at login.** Restored copies now
+  open in the background, without the launch's permission to take focus.
+- **A restored Floorp copy could open a blank tab** instead of the pages it had open: copies
+  only reopened their tabs after an unclean exit. They now always reopen their windows and
+  tabs, through a line in each copy's `user.js` (a startup page you set there yourself wins).
+
+### Changed
+- Floorp copies that Plasma doesn't reopen itself come back 5 seconds after Plasma reopens
+  the others, and at most 15 seconds after login (it was 30 seconds after the service
+  started).
+- Restoring lasts a minute and a half from login (it was three minutes from when the
+  service started).
+
+### Added
+- Tests for the Floorp launcher (`tests/launcher.sh`), run in CI and by `make test`.
+- The integration test reproduces an update in the middle of a session.
+
 ## [1.1.2] - 2026-12-01
 
 ### Fixed
@@ -99,7 +123,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.3
 [1.1.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.0

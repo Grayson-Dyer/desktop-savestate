@@ -62,16 +62,19 @@ GRACE = 8          # seconds a relaunched app stays awake to open its new window
 # so it can finish closing menus/popups/fullscreen transitions (thawing is instant).
 FREEZE_DELAY = float(os.environ.get("SAVESTATE_FREEZE_DELAY", "2"))
 CHUNK = 256 << 20  # reclaim in 256 MiB steps so a thaw can interrupt it
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 
 # Desktop memory (put windows back on their desktop after a restart)
 LAYOUT_FILE = os.path.join(CONF_DIR, "layout.json")
 RESTORE = os.environ.get("SAVESTATE_RESTORE_LAYOUT", "1").strip() not in ("0", "no", "false")
-RESTORE_WINDOW = 180   # seconds after login during which reopened windows are put back
+RESTORE_WINDOW = 90    # seconds after login (KWin starting) to put reopened windows back
 CLOSED_KEEP = 90       # windows closed this close to the end of a session still count
-FLOORP_RELAUNCH_AFTER = 30   # seconds after login before relaunching missing Floorp copies
+# Reopen the Floorp copies Plasma didn't: 5 s after Plasma last reopened one (it
+# reopens everything within a moment), and never later than 15 s after login.
+FLOORP_RELAUNCH_FIRST = 15
+FLOORP_RELAUNCH_QUIET = 5
 ENDING_HOLD = 300      # stop freezing for this long once KDE starts saving/closing the session
 RUN_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{UID}"
 RESTORED_MARK = os.path.join(RUN_DIR, "desktop-savestate.restored")
@@ -123,6 +126,7 @@ restore = {"until": 0.0, "pool": [], "saved_desktops": [], "floorp": [],
 # Which login we're in, told apart by the KWin process (pid + start time). "recheck"
 # is set whenever org.kde.KWin changes hands (a new KWin = you logged in again).
 kwin = {"key": None, "recheck": True}
+floorp_timer = {"id": 0, "deadline": 0.0}   # pending relaunch of missing Floorp copies
 last_report = [0.0]    # wall-clock time of KWin's last report
 # For `savestate doctor`
 report = {"kwin_script": "not heard from yet", "restore": "waiting for KWin",
@@ -643,18 +647,20 @@ def track(windows, desks, scopes=None):
         schedule_save(SAVE_LATER)
 
 
-def kwin_key():
-    """Identify the running KWin (pid + process start time), or None if it isn't up.
-    A new login always means a new KWin process, so this tells logins apart."""
+def kwin_identity():
+    """(key, age) of the running KWin: its pid + start time, and seconds since it
+    started; (None, None) if it isn't up. A new login always means a new KWin."""
     try:
         pid = int(session_bus.call_blocking(
             "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
             "GetConnectionUnixProcessID", "s", ("org.kde.KWin",)))
         with open(f"/proc/{pid}/stat") as f:
-            start = f.read().rsplit(")", 1)[1].split()[19]   # field 22: start time
-        return f"{pid}:{start}"
+            start = int(f.read().rsplit(")", 1)[1].split()[19])   # field 22, in clock ticks
+        with open("/proc/uptime") as f:
+            uptime = float(f.read().split()[0])
+        return f"{pid}:{start}", max(0.0, uptime - start / os.sysconf("SC_CLK_TCK"))
     except Exception:
-        return None
+        return None, None
 
 
 def on_kwin_owner_changed(_name, _old, _new):
@@ -665,7 +671,7 @@ def check_login():
     """Called before handling KWin's reports: notice when this is a new login."""
     if not kwin["recheck"]:
         return
-    key = kwin_key()
+    key, age = kwin_identity()
     if key is None:
         return                         # KWin not on the bus right now: look again next time
     kwin["recheck"] = False
@@ -675,7 +681,7 @@ def check_login():
         log("new login: starting fresh")
         start_fresh_session()
     kwin["key"] = key
-    load_restore(key)
+    load_restore(key, age)
 
 
 def start_fresh_session():
@@ -692,10 +698,14 @@ def start_fresh_session():
     session_end[0] = None
     restore.update(until=0.0, pool=[], saved_desktops=[], floorp=[],
                    claimed=set(), assigned={}, placed=set())
+    if floorp_timer["id"]:             # the old login's Floorp relaunch is moot now
+        GLib.source_remove(floorp_timer["id"])
+        floorp_timer["id"] = 0
 
 
-def load_restore(key):
-    """A login we haven't restored yet: load the last session's layout."""
+def load_restore(key, age=0.0):
+    """A login we haven't restored yet (KWin started `age` seconds ago): load the
+    last session's layout."""
     if not RESTORE:
         report["restore"] = "turned off (SAVESTATE_RESTORE_LAYOUT=0)"
         return
@@ -714,6 +724,12 @@ def load_restore(key):
             f.write(key)
     except OSError:
         pass
+    if age > RESTORE_WINDOW:           # e.g. started by an update in the middle of a session
+        since = f"{int(age // 3600)} h" if age >= 7200 else f"{int(age // 60)} min"
+        report["restore"] = (f"not needed: the service started {since} after you logged in "
+                             "(an update or a manual start)")
+        log(f"restore: {report['restore']}")
+        return
     try:
         with open(LAYOUT_FILE) as f:
             data = json.load(f)
@@ -736,12 +752,28 @@ def load_restore(key):
     restore["pool"] = pool
     restore["saved_desktops"] = data.get("desktops") or []
     restore["floorp"] = sorted({e["floorp"] for e in pool if e.get("floorp")})
-    restore["until"] = time.monotonic() + RESTORE_WINDOW
+    restore["until"] = time.monotonic() + RESTORE_WINDOW - age
     report["restore"] = f"putting back {len(pool)} window(s) from your last session"
     log(f"restore: {len(pool)} window(s) from your last session"
         + (f", Floorp copies {restore['floorp']}" if restore["floorp"] else ""))
     if restore["floorp"]:
-        GLib.timeout_add_seconds(FLOORP_RELAUNCH_AFTER, launch_missing_floorp)
+        floorp_timer["deadline"] = time.monotonic() + FLOORP_RELAUNCH_FIRST - age
+        schedule_floorp_relaunch(FLOORP_RELAUNCH_FIRST - age)
+
+
+def schedule_floorp_relaunch(delay):
+    """(Re)plan reopening the missing Floorp copies `delay` seconds from now, but no
+    later than FLOORP_RELAUNCH_FIRST seconds after login."""
+    delay = min(delay, floorp_timer["deadline"] - time.monotonic())
+    if floorp_timer["id"]:
+        GLib.source_remove(floorp_timer["id"])
+    floorp_timer["id"] = GLib.timeout_add_seconds(max(1, round(delay)), _relaunch_floorp)
+
+
+def _relaunch_floorp():
+    floorp_timer["id"] = 0
+    launch_missing_floorp()
+    return GLib.SOURCE_REMOVE
 
 
 def words(s):
@@ -863,6 +895,8 @@ def floorp_restore_next():
             if n not in restore["claimed"]:
                 restore["claimed"].add(n)
                 log(f"restore Floorp copy for desktop {n}")
+                # Plasma is reopening Floorp right now: reopen the rest once it's done
+                schedule_floorp_relaunch(FLOORP_RELAUNCH_QUIET)
                 return str(n)
         return ""
 
@@ -905,10 +939,10 @@ def plasma_restores_sessions():
 def launch_missing_floorp():
     """Relaunch Floorp copies that were open last time but Plasma didn't reopen."""
     if not restore["floorp"] or not plasma_restores_sessions():
-        return GLib.SOURCE_REMOVE
+        return
     conf = read_floorp_conf()
     if not conf:
-        return GLib.SOURCE_REMOVE
+        return
     for n in restore["floorp"]:
         with lock:
             if n in restore["claimed"]:
@@ -923,7 +957,6 @@ def launch_missing_floorp():
             log(f"restore Floorp copy for desktop {n} (relaunched)")
         except OSError as e:
             log(f"[warn] couldn't relaunch Floorp copy {n}: {e}")
-    return GLib.SOURCE_REMOVE
 
 
 def session_ending(on, why=""):

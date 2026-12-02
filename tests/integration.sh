@@ -107,6 +107,20 @@ sed "s#/usr/bin/python3#$PY#g" bin/savestate > $T/savestate && chmod +x $T/saves
 $T/savestate doctor > $T/doctor 2>&1
 ok 'grep -q "service version" $T/doctor && grep -q "restore at login" $T/doctor' "doctor shows the service's report"
 stop_service
+# 13. An update restarts the service long after login, with the empty marker 1.1.1 left
+#     behind: nothing may be restored (it would move windows you've opened since)
+write_layout() { printf '{"session_end": 1, "desktops": %s, "windows": [{"cls": "code", "title": "api", "desktops": ["d2"], "all": false, "floorp": null, "removed_at": null, "order": 1}]}' "$D" > $LAYOUT; }
+stop_kwin; start_kwin; write_layout; : > $XDG_RUNTIME_DIR/desktop-savestate.restored
+export FAKE_KWIN_AGE_ADD=600; start_service; unset FAKE_KWIN_AGE_ADD
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
+ok '[ "$(place 201 code api {n4})" = done ]' "service started 10 min after login: nothing restored"
+ok 'grep -q "restore: not needed: the service started 10 min after you logged in" $T/log' "late start: logged why"
+stop_service
+#     control: the same layout at a real login is put back
+stop_kwin; start_kwin; write_layout; start_service
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
+ok '[ "$(place 201 code api {n5})" = d2 ]' "same layout at a fresh login: restored"
+stop_service
 
 ok '! grep -qE "Traceback|\[error\]" $T/log' "no errors in the service log"
 stop_kwin

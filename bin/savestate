@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.1.2
+VERSION=1.1.3
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -112,7 +112,7 @@ line(r["restore_on"], "desktop memory", ("on" if r["restore_on"] else "off")
      + f": remembering {r['remembering']} window(s) on {r['desktops']} desktop(s) right now")
 line(None if r["saved_windows"] is None else True, "saved layout",
      "none yet" if r["saved_windows"] is None else f"{r['saved_windows']} window(s) in layout.json")
-line(None if r["restore"].startswith(("nothing", "already", "turned", "waiting")) else True,
+line(None if r["restore"].startswith(("nothing", "already", "not needed", "turned", "waiting")) else True,
      "restore at login", r["restore"])
 line(r["watch_logout"] or None, "logout detection", "watching KDE's session" if r["watch_logout"] else "not available")
 line(r["watch_shutdown"] or None, "shutdown detection", "watching logind" if r["watch_shutdown"] else "not available")

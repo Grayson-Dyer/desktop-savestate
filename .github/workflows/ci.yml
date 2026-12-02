@@ -25,6 +25,9 @@ jobs:
       - name: KWin script simulation
         run: node tests/sim_kwin.js
 
+      - name: Floorp launcher tests
+        run: tests/launcher.sh
+
       - name: Python syntax
         run: python3 -m py_compile lib/desktop-savestate-daemon lib/savestate-floorp-setup
 
@@ -32,7 +35,7 @@ jobs:
         run: |
           shellcheck bin/savestate bin/savestate-floorp completions/savestate.bash
           shellcheck -s bash -e SC2034 desktop-savestate.install
-          shellcheck -e SC2016,SC2086,SC2034 tests/integration.sh
+          shellcheck -e SC2016,SC2086,SC2034 tests/integration.sh tests/launcher.sh
 
       - name: Man page lint
         run: mandoc -Tlint -Wwarning man/savestate.1

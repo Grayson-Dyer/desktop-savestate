@@ -32,15 +32,16 @@ current_desktop() {
 }
 
 n=""
+restoring=0      # reopening a copy after login (rather than you opening Floorp)
 if [[ "${SAVESTATE_FLOORP_DESKTOP:-}" =~ ^[0-9]+$ ]]; then
   # Asked for a specific desktop's copy (used when restoring after login)
-  n="$SAVESTATE_FLOORP_DESKTOP"
+  n="$SAVESTATE_FLOORP_DESKTOP"; restoring=1
 elif (( $# == 0 )); then
   # Just after login Plasma reopens Floorp: hand out the copies that were open last time
   r=$(busctl --user --timeout=3 call local.savestate /local/savestate local.savestate \
         FloorpRestoreNext 2>/dev/null)
   r=${r#s }; r=${r//\"/}
-  [[ "$r" =~ ^[0-9]+$ ]] && n="$r"
+  if [[ "$r" =~ ^[0-9]+$ ]]; then n="$r"; restoring=1; fi
 fi
 
 # Otherwise: the desktop you're on
@@ -56,6 +57,18 @@ else
       "No Floorp profile for Desktop $n yet. Close Floorp and run 'savestate floorp-setup' to add one. Opening Desktop 1's profile." 2>/dev/null
     n=1; name="$FLOORP_MAIN_NAME"; dir="$FLOORP_MAIN_DIR"
   fi
+fi
+
+if (( restoring )); then
+  # Open in the background: without the launch's permission to take focus, a copy
+  # that belongs on another desktop can't pull you over there when it starts.
+  unset XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID
+fi
+if (( n >= 2 )) && ! grep -qs 'browser.startup.page' "$dir/user.js"; then
+  # A copy is a save state: it always reopens its windows and tabs (unless you've
+  # chosen your own startup page in this copy's user.js).
+  printf '%s\n' '// Added by Desktop Save States: reopen your windows and tabs at every start' \
+    'user_pref("browser.startup.page", 3);' >> "$dir/user.js"
 fi
 
 # Is that profile already running? (Floorp holds a lock on .parentlock while open,

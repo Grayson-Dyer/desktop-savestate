@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.1.2" "User Commands"
+.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.1.3" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -253,21 +253,27 @@ that gap (\(lqdesktop memory\(rq):
 It remembers which desktop every window is on (including windows pinned to all
 desktops), in \fI~/.config/desktop\-savestate/layout.json\fR.
 .IP \(bu 2
-For three minutes after you log in, every window Plasma reopens is moved back to the
-desktop it was on. Windows are matched by app and title; if an app reopens several
+For a minute and a half after you log in, every window Plasma reopens is moved back to
+the desktop it was on. Windows are matched by app and title; if an app reopens several
 windows with generic titles they are placed in their old order, and corrected as soon
 as each window shows its real title. The usual freezing then pauses whatever is not on
-your desktop.
+your desktop. This only happens right after a login: when the service starts later (an
+update, \fBsavestate start\fR), windows stay where they are.
 .IP \(bu 2
-Per\-desktop Floorp copies that were open come back too, each on its own desktop. Turn
-on \(lqOpen previous windows and tabs\(rq in each copy's settings to get their tabs back.
+Per\-desktop Floorp copies that were open come back too, each on its own desktop and
+in the background, so none of them pulls you to its desktop. Copies always reopen their
+windows and tabs (a line in each copy's \fIuser.js\fR; set your own
+\fBbrowser.startup.page\fR there to change it). Desktop 1 uses your original profile:
+turn on \(lqOpen previous windows and tabs\(rq in its settings to get its tabs back too.
 .IP \(bu 2
 When you log out, restart or shut down, everything is unfrozen first so apps can save
 their state and close normally, and the layout is saved.
 .PP
 Apps only come back if Plasma reopens them: System Settings \(-> Session \(-> Desktop
 Session \(-> \(lqOn login, launch apps that were open\(rq. Windows of apps that are not
-reopened are simply skipped. Turn desktop memory off with
+reopened are simply skipped. A window you open yourself in that minute and a half,
+of an app that had a window on another desktop last time (a second terminal, say), can
+be taken for that window and moved there. Turn desktop memory off with
 \fBSAVESTATE_RESTORE_LAYOUT=0\fR (\fBsavestate settings\fR).
 .SH SLEEP, HIBERNATE AND REBOOTS
 \fBSleep\fR keeps everything in RAM, frozen apps included. \fBHibernate\fR

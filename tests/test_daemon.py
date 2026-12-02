@@ -12,6 +12,7 @@ gi = types.ModuleType("gi"); repo = types.ModuleType("gi.repository")
 delay_timers = []
 save_timers = []
 reclaim_timers = []
+floorp_timers = []
 _timer_ids = {}
 def _add_timer(lst, f, *args):
     """Fake GLib timer: kept in a list the test can fire; returns an id like GLib."""
@@ -24,10 +25,15 @@ def _remove_timer(i):
     if lst is not None and call in lst:
         lst.remove(call)
     return True
+timer_secs = {}   # seconds each kind of timer was last set for
+def _add_seconds(s, f, *a):
+    timer_secs[f.__name__] = s
+    return _add_timer(_which(f), f, *a)
 def _which(f):
-    return {"_save_now": save_timers, "_queue_reclaim": reclaim_timers}.get(f.__name__, timers)
+    return {"_save_now": save_timers, "_queue_reclaim": reclaim_timers,
+            "_relaunch_floorp": floorp_timers}.get(f.__name__, timers)
 repo.GLib = types.SimpleNamespace(
-    timeout_add_seconds=lambda s, f, *a: _add_timer(_which(f), f, *a),
+    timeout_add_seconds=_add_seconds,
     timeout_add=lambda ms, f, *a: _add_timer(delay_timers, f, *a),
     idle_add=lambda f, *a: f(*a), source_remove=_remove_timer, SOURCE_REMOVE=False)
 for n,m in {"dbus":dbus,"dbus.lowlevel":dbus.lowlevel,"dbus.service":dbus.service,"dbus.mainloop":dbus.mainloop,"dbus.mainloop.glib":glibmod,"gi":gi,"gi.repository":repo}.items():
@@ -407,7 +413,8 @@ def fresh_state():
     d.kwin.update(key=None, recheck=True)
 LAYOUT2 = {"session_end": 1, "desktops": DESKS, "windows": [
     {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 1}]}
-key_a = d.kwin_key(); assert key_a and key_a.startswith(f"{os.getpid()}:"), key_a
+key_a, age_a = d.kwin_identity(); assert key_a and key_a.startswith(f"{os.getpid()}:"), key_a
+assert 0 <= age_a < 3600 * 24 * 365, age_a
 # the runtime folder survived the logout: an OLD marker from the previous KWin is there
 _real_open(d.RESTORED_MARK, "w").write("123:456")
 _real_open(d.LAYOUT_FILE, "w").write(json.dumps(LAYOUT2)); fresh_state()
@@ -441,4 +448,44 @@ for k in ("version", "kwin_script", "remembering", "saved_windows", "restore", "
     assert k in rep_, k
 assert rep_["version"] == d.VERSION and rep_["restore"].startswith("in progress")
 print("login detection OK")
+
+# --- 1.1.3: restore only right after a real login; Floorp copies reopen quickly ---------
+LAYOUT3 = {"session_end": 1, "desktops": DESKS, "windows": [
+    {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 1},
+    {"cls": "floorp", "title": "yt", "desktops": ["id2"], "all": False, "floorp": 2, "removed_at": None, "order": 2},
+    {"cls": "floorp", "title": "w", "desktops": ["id3"], "all": False, "floorp": 3, "removed_at": None, "order": 3},
+    {"cls": "floorp", "title": "x", "desktops": ["id4"], "all": False, "floorp": 4, "removed_at": None, "order": 4}]}
+def relogin(age):
+    fresh_state(); d.floorp_timer.update(id=0, deadline=0.0); floorp_timers.clear()
+    if os.path.exists(d.RESTORED_MARK): os.remove(d.RESTORED_MARK)
+    _real_open(d.LAYOUT_FILE, "w").write(json.dumps(LAYOUT3))
+    d.kwin.update(key=f"kwin-{age}", recheck=False)     # this KWin has been looked at
+    d.load_restore(f"kwin-{age}", age)
+# the service started 10 minutes after KWin (an update mid-session): nothing restored
+relogin(600)
+assert d.restore["until"] == 0.0 and "started 10 min after" in d.report["restore"]
+relogin(5 * 3600 + 120); assert "started 5 h after" in d.report["restore"]
+relogin(600)
+assert d.place(601, "code", "api", "{u1}", False) == "done", "a window you open now is left alone"
+# a real login, service up 3 s after KWin: the window runs until 90 s after KWin started
+relogin(3)
+assert abs((d.restore["until"] - clock[0]) - (d.RESTORE_WINDOW - 3)) < 0.01
+# missing Floorp copies are reopened 15 s after login (12 s from now)...
+assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == d.FLOORP_RELAUNCH_FIRST - 3
+# ...or 5 s after Plasma last reopened one, if that's sooner
+assert d.floorp_restore_next() == "2"
+assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == d.FLOORP_RELAUNCH_QUIET
+clock[0] += 3; assert d.floorp_restore_next() == "3"
+assert len(floorp_timers) == 1 and timer_secs["_relaunch_floorp"] == d.FLOORP_RELAUNCH_QUIET, \
+    "Plasma still reopening Floorp: wait for it"
+clock[0] += 6; assert d.floorp_restore_next() == "4"
+assert timer_secs["_relaunch_floorp"] == 3, "but never later than 15 s after login"
+launched = []; _lm = d.launch_missing_floorp
+d.launch_missing_floorp = lambda: launched.append(True)
+floorp_timers.pop()(); assert launched and d.floorp_timer["id"] == 0
+d.launch_missing_floorp = _lm
+# a new login while a relaunch is pending: the old one is dropped
+relogin(3); assert floorp_timers
+d.start_fresh_session(); assert not floorp_timers and d.floorp_timer["id"] == 0
+print("restore timing OK")
 print("daemon tests OK")

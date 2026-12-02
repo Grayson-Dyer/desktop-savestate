@@ -53,7 +53,7 @@ using, and it never kills or restarts anything.
   wakes it, so the new window opens where you are.
 - **Desktop memory:** after a restart, the windows Plasma reopens go back to the desktop
   they were on (Plasma on Wayland normally piles them all onto one), and per-desktop Floorp
-  copies come back on their own desktops.
+  copies come back on their own desktops with their tabs.
 - **Explains itself:** `savestate why` tells you, app by app, why something is or isn't
   paused.
 - **Safe by design:** everything is unfrozen whenever the service stops, updates or is

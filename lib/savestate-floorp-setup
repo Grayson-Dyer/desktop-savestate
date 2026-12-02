@@ -155,6 +155,16 @@ def sanitize(profile_dir):
             os.remove(os.path.join(profile_dir, f))
         except FileNotFoundError:
             pass
+    user_js = os.path.join(profile_dir, "user.js")
+    try:
+        with open(user_js, encoding="utf-8", errors="surrogateescape") as f:
+            has_startup_page = "browser.startup.page" in f.read()
+    except FileNotFoundError:
+        has_startup_page = False
+    if not has_startup_page:           # a copy is a save state: reopen windows and tabs
+        with open(user_js, "a", encoding="utf-8") as f:
+            f.write("// Added by Desktop Save States: reopen your windows and tabs at every start\n"
+                    'user_pref("browser.startup.page", 3);\n')
     prefs = os.path.join(profile_dir, "prefs.js")
     if os.path.exists(prefs):
         with open(prefs, encoding="utf-8", errors="surrogateescape") as f:
