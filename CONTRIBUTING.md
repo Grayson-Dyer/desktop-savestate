@@ -8,6 +8,7 @@ Use the [bug report form](https://github.com/Grayson-Dyer/desktop-savestate/issu
 The most useful things to include:
 
 - what you expected and what happened instead,
+- the output of `savestate doctor`,
 - the output of `savestate why`, run on the desktop where it happened,
 - the last lines of `savestate log`,
 - `savestate version`, `plasmashell --version` and `uname -r`.
@@ -54,7 +55,8 @@ script.
 ## Releasing (maintainers)
 
 1. Bump the version in `PKGBUILD` (`pkgver`), `bin/savestate` (`VERSION`),
-   `kwin/metadata.json` and the `.TH` line of `man/savestate.1`.
+   `lib/desktop-savestate-daemon` (`VERSION`), `kwin/metadata.json` and the `.TH` line of
+   `man/savestate.1`.
 2. Move `[Unreleased]` entries in `CHANGELOG.md` under the new version and date.
 3. Regenerate `.SRCINFO`: `makepkg --printsrcinfo > .SRCINFO`.
 4. Commit and push, then publish the release: either push a tag

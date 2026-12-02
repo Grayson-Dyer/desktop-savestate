@@ -6,6 +6,26 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-01
+
+### Fixed
+- **Windows didn't go back to their desktops after logging out and back in** when the
+  user's runtime folder (`/run/user/UID`) survived the logout, which is common on real
+  desktops: the "already restored for this login" marker from the previous login was still
+  there. Logins are now told apart by the KWin process itself, which also covers the
+  service restarting within a login and the service staying alive across a logout.
+- `savestate start` now really reloads the KWin script (it used to keep an already loaded,
+  possibly older copy).
+
+### Added
+- `savestate doctor`: checks the package, the command on your PATH, leftovers of the old
+  script install, the service, the KWin script and its version, desktop memory, what
+  happened to the restore at this login, logout/shutdown detection and Plasma's
+  "reopen apps" setting, then shows this boot's restore and logout log.
+- The service logs every restore decision, how many windows it saved at logout, and warns
+  when KWin is still running an old script that can't report window ids.
+- The integration test now logs out and back in three different ways.
+
 ## [1.1.1] - 2026-12-01
 
 ### Changed
@@ -79,7 +99,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.0.1

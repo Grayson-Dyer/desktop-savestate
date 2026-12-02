@@ -1,27 +1,41 @@
 #!/bin/bash
 # Integration test: runs the real service on a private D-Bus session bus and sends it
-# the messages KWin and ksmserver would, then checks files and logs.
+# the messages KWin and ksmserver would, then checks files and logs. Also logs out and
+# back in (a new KWin process) in the ways that happen on real desktops.
 #   dbus-run-session -- tests/integration.sh            (from the repository root)
 # Needs python-dbus and python-gobject. PYTHON picks the interpreter (default python3).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 PY=${PYTHON:-python3}
 DAEMON=${1:-lib/desktop-savestate-daemon}; T=$(mktemp -d); S=$T/slice; mkdir -p $S $T/home $T/run
-for n in app-code-1.scope app-floorp-desktop-2-5.scope; do
+for n in app-code-1.scope app-floorp-desktop-2-5.scope app-code-2.scope; do
   mkdir -p $S/$n; echo 0 > $S/$n/cgroup.freeze; : > $S/$n/cgroup.procs
   printf 'populated 1\nfrozen 0\n' > $S/$n/cgroup.events; echo $((600<<20)) > $S/$n/memory.current; : > $S/$n/memory.reclaim
 done
 export HOME=$T/home XDG_RUNTIME_DIR=$T/run SAVESTATE_APP_SLICE=$S SAVESTATE_RECLAIM_AFTER=1 SAVESTATE_FREEZE_DELAY=0.3
 export SAVESTATE_DATA_DIR=$PWD/share
-export FAKE_SCOPES='{"101": "app-code-1.scope", "102": "app-floorp-desktop-2-5.scope"}'
-"$PY" tests/fake_kwin.py & KW=$!
-"$PY" tests/daemon_wrap.py "$DAEMON" > $T/log 2>&1 & DM=$!
-for i in $(seq 50); do busctl --user status local.savestate >/dev/null 2>&1 && break; sleep 0.1; done
+export FAKE_SCOPES='{"101": "app-code-1.scope", "102": "app-floorp-desktop-2-5.scope", "201": "app-code-2.scope"}'
+LAYOUT=$HOME/.config/desktop-savestate/layout.json
+
+start_kwin() {      # a new KWin process = a new login
+  "$PY" tests/fake_kwin.py & KW=$!
+  for _ in $(seq 50); do busctl --user status org.kde.KWin >/dev/null 2>&1 && return; sleep 0.1; done
+}
+stop_kwin() { kill $KW 2>/dev/null; wait $KW 2>/dev/null; sleep 0.3; }
+start_service() {
+  "$PY" tests/daemon_wrap.py "$DAEMON" >> $T/log 2>&1 & DM=$!
+  for _ in $(seq 50); do busctl --user status local.savestate >/dev/null 2>&1 && return; sleep 0.1; done
+}
+stop_service() { kill -TERM $DM; wait $DM; }
 call() { dbus-send --session --dest=local.savestate --type=method_call --print-reply=literal /local/savestate "local.savestate.$1" "${@:2}" 2>&1; }
 upd() { call Update "string:$1" >/dev/null; }
+place() { call Place int32:"$1" string:"$2" string:"$3" string:"$4" boolean:false | tr -d ' '; }
 D='[["d1","Desktop 1"],["d2","Desktop 2"]]'
 ok() { if eval "$1"; then echo "  ok    $2"; else echo "  FAIL  $2"; FAILS=$((FAILS+1)); fi; }
 FAILS=0
+
+start_kwin
+start_service
 # 1. code hidden (Desktop 2), floorp visible -> code freezes after the 0.3 s delay
 upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[[101,false,"Desktop 2","code","api","normal",false,["d2"],"{c}"],[102,true,"Desktop 1","floorp","yt","normal",false,["d1"],"{f}"]]}'
 ok '[ "$(cat $S/app-code-1.scope/cgroup.freeze)" = 0 ]' "not frozen before the freeze delay"
@@ -36,17 +50,18 @@ ok 'grep -q "^swap   app-code-1.scope" $T/log' "logged the swap"
 upd '{"current":"Desktop 2","desktops":'"$D"',"windows":[[101,true,"Desktop 2","code","api","normal",false,["d2"],"{c}"],[102,false,"Desktop 1","floorp","yt","normal",false,["d1"],"{f}"]]}'
 ok '[ "$(cat $S/app-code-1.scope/cgroup.freeze)" = 0 ]' "thawed instantly on switching back"
 # 4. layout.json: written ~5 s after real changes; a title-only change waits (timer cancel/replace works)
-sleep 5.5
-ok '[ -s $HOME/.config/desktop-savestate/layout.json ]' "layout saved within ~5 s"
-M1=$(stat -c %Y.%N $HOME/.config/desktop-savestate/layout.json | cut -d. -f1); C1=$(md5sum < $HOME/.config/desktop-savestate/layout.json)
+#    (GLib's whole-second timers may fire up to a second late, hence 6.5 s)
+sleep 6.5
+ok '[ -s $LAYOUT ]' "layout saved within ~5 s"
+C1=$(md5sum < $LAYOUT)
 upd '{"current":"Desktop 2","desktops":'"$D"',"windows":[[101,true,"Desktop 2","code","api - edited","normal",false,["d2"],"{c}"],[102,false,"Desktop 1","floorp","yt","normal",false,["d1"],"{f}"]]}'
 sleep 5.5
-ok '[ "$(md5sum < $HOME/.config/desktop-savestate/layout.json)" = "$C1" ]' "title-only change not written within 5 s"
+ok '[ "$(md5sum < $LAYOUT)" = "$C1" ]' "title-only change not written within 5 s"
 upd '{"current":"Desktop 2","desktops":'"$D"',"windows":[[101,true,"Desktop 2","code","api - edited","normal",false,["d1"],"{c}"],[102,false,"Desktop 1","floorp","yt","normal",false,["d1"],"{f}"]]}'
-sleep 5.5
-ok 'grep -q "api - edited" $HOME/.config/desktop-savestate/layout.json' "a real change brings the pending write forward (old timer removed)"
+sleep 6.5
+ok 'grep -q "api - edited" $LAYOUT' "a real change brings the pending write forward (old timer removed)"
 # 5. Place after login with nothing to restore -> "done"
-ok '[ "$(call Place int32:101 string:code string:x string:{z} boolean:false | tr -d " ")" = done ]' "Place answers done (no restore)"
+ok '[ "$(place 101 code x {z})" = done ]' "Place answers done (no restore)"
 # 6. layout / explain / status methods still answer
 ok 'call Layout | grep -q "Desktop memory: ON"' "Layout method"
 ok 'call Explain | grep -q "You.re on: Desktop 2"' "Explain method"
@@ -63,13 +78,39 @@ ok '[ "$(cat $S/app-code-1.scope/cgroup.freeze)" = 0 ]' "no freezing while the s
 dbus-send --session --dest=org.kde.KWin --type=method_call --print-reply /Session org.kde.KWin.Session.setState uint32:0 >/dev/null
 sleep 0.8
 ok '[ "$(cat $S/app-code-1.scope/cgroup.freeze)" = 1 ]' "logout cancelled: freezing resumes"
-# 8. SIGTERM: thaw everything, save layout with session end, exit cleanly
-kill -TERM $DM; wait $DM; RC=$?
+# 8. Logout: SIGTERM thaws everything, saves the layout with the session end, exits cleanly
+stop_service; RC=$?
 ok '[ $RC = 0 ]' "clean exit on SIGTERM"
 ok '[ "$(cat $S/app-code-1.scope/cgroup.freeze)" = 0 ]' "everything thawed on exit"
-ok '"$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"session_end\"]" $HOME/.config/desktop-savestate/layout.json' "layout saved with session end"
+ok '"$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"session_end\"]" $LAYOUT' "layout saved with session end"
+
+# 9. Log back in while the runtime folder survived the logout (common on real desktops):
+#    a new KWin, a new service, the old marker still there -> windows must still go back
+stop_kwin; start_kwin
+start_service
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
+ok '[ "$(place 201 code api {n1})" = d2 ]' "re-login: reopened window goes back to its desktop"
+ok 'grep -q "^restore: 2 window" $T/log' "re-login: logged what it restores"
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","api","normal",false,["d2"],"{n1}"]]}'
+# 10. The service restarts in the middle of that login (update, crash): no second restore
+stop_service; start_service
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","api","normal",false,["d2"],"{n1}"]]}'
+ok '[ "$(place 201 code api {n2})" = done ]' "service restart mid-login: nothing restored twice"
+ok 'grep -q "already done for this login" $T/log' "service restart: logged why"
+# 11. Log out and in while the service keeps running (no stop in between)
+stop_kwin; start_kwin
+upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
+ok '[ "$(place 201 code api {n3})" = d2 ]' "service kept running across re-login: restores too"
+ok 'grep -q "new login" $T/log' "service kept running: noticed the new login"
+# 12. savestate doctor reads the service's self-report
+sed "s#/usr/bin/python3#$PY#g" bin/savestate > $T/savestate && chmod +x $T/savestate
+$T/savestate doctor > $T/doctor 2>&1
+ok 'grep -q "service version" $T/doctor && grep -q "restore at login" $T/doctor' "doctor shows the service's report"
+stop_service
+
 ok '! grep -qE "Traceback|\[error\]" $T/log' "no errors in the service log"
-kill $KW 2>/dev/null
+stop_kwin
+echo "--- savestate doctor (inside the test bus: no systemd, no pacman here):"; sed 's/^/    /' $T/doctor
 echo "--- service log:"; sed 's/^/    /' $T/log
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

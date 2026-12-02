@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.1.1
+VERSION=1.1.2
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -23,6 +23,7 @@ when you come back.
   savestate settings        edit timing settings (freeze delay, swap delay)
   savestate log             watch what it's doing, live
   savestate start           start it now in this session (it auto-starts at login)
+  savestate doctor          check that everything is set up and working
   savestate floorp-setup    give each virtual desktop its own copy of Floorp
   savestate floorp-undo     go back to one shared Floorp
   savestate migrate         switch from the old home-folder install to this package
@@ -54,6 +55,8 @@ kwin_scripting() { busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scrip
 start_now() {
   systemctl --user daemon-reload
   systemctl --user restart "$SERVICE"
+  # Unload first: "start" alone keeps an already loaded (possibly older) script
+  kwin_scripting unloadScript s desktop-savestate >/dev/null 2>&1
   kwin_scripting start >/dev/null 2>&1
   sleep 1
   local ok=1
@@ -69,6 +72,64 @@ start_now() {
     echo "  in System Settings > Window Management > KWin Scripts."; ok=0
   fi
   [ "$ok" = 1 ]
+}
+
+doctor() {
+  local v p state frag since mode
+  good() { printf '  \033[32m✓\033[0m %-20s %s\n' "$1" "$2"; }
+  bad()  { printf '  \033[31m✗\033[0m %-20s %s\n' "$1" "$2"; }
+  note() { printf '  \033[33m!\033[0m %-20s %s\n' "$1" "$2"; }
+  echo "Desktop Save States doctor"
+  if v=$(pacman -Q desktop-savestate 2>/dev/null); then good package "$v"; else bad package "not installed with pacman"; fi
+  p=$(command -v savestate)
+  if [[ "$p" == /usr/bin/savestate ]]; then good command "$p"
+  elif [[ -z "$p" ]]; then bad command "savestate isn't on your PATH"
+  else bad command "$p runs instead of /usr/bin/savestate"; fi
+  if old_install_present; then bad "old install" "still in your home folder: run /usr/bin/savestate migrate"
+  else good "old install" "none"; fi
+  state=$(systemctl --user show -p ActiveState --value "$SERVICE" 2>/dev/null)
+  frag=$(systemctl --user show -p FragmentPath --value "$SERVICE" 2>/dev/null)
+  since=$(systemctl --user show -p ActiveEnterTimestamp --value "$SERVICE" 2>/dev/null)
+  if [[ "$state" == active ]]; then good service "running since ${since:-?}"
+  else bad service "${state:-not found} (try: savestate start)"; fi
+  if [[ -n "$frag" && "$frag" != /usr/lib/systemd/user/* ]]; then bad "service file" "$frag overrides the package's"; fi
+  if kwin_scripting isScriptLoaded s desktop-savestate 2>/dev/null | grep -q true; then good "KWin script" "loaded"
+  else bad "KWin script" "not loaded (try: savestate start, or log out and back in)"; fi
+  if [[ -e "$HOME/.local/share/kwin/scripts/desktop-savestate" ]]; then
+    bad "KWin script copy" "an old copy in ~/.local/share/kwin/scripts overrides the package's"
+  fi
+  /usr/bin/python3 - <<'PYDOC' 2>/dev/null || bad "service report" "no answer (is it running?)"
+import json, dbus
+r = json.loads(dbus.SessionBus().get_object("local.savestate", "/local/savestate")
+               .Doctor(dbus_interface="local.savestate"))
+def line(ok, name, text):
+    mark = {True: "\033[32m✓\033[0m", False: "\033[31m✗\033[0m", None: "\033[33m!\033[0m"}[ok]
+    print(f"  {mark} {name:<20} {text}")
+line(True, "service version", r["version"])
+line(None if r["kwin_script"].startswith("not") else not r["kwin_script"].startswith("OLD"),
+     "KWin script version", r["kwin_script"])
+line(r["restore_on"], "desktop memory", ("on" if r["restore_on"] else "off")
+     + f": remembering {r['remembering']} window(s) on {r['desktops']} desktop(s) right now")
+line(None if r["saved_windows"] is None else True, "saved layout",
+     "none yet" if r["saved_windows"] is None else f"{r['saved_windows']} window(s) in layout.json")
+line(None if r["restore"].startswith(("nothing", "already", "turned", "waiting")) else True,
+     "restore at login", r["restore"])
+line(r["watch_logout"] or None, "logout detection", "watching KDE's session" if r["watch_logout"] else "not available")
+line(r["watch_shutdown"] or None, "shutdown detection", "watching logind" if r["watch_shutdown"] else "not available")
+line(r["watch_launches"] or None, "relaunch wake-up", "on" if r["watch_launches"] else "off (no systemd user bus)")
+line(None if r["paused"] else True, "freezing", "PAUSED (savestate resume)" if r["paused"] else f"on, {r['frozen']} app(s) frozen")
+PYDOC
+  mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
+  case "${mode:-restorePreviousLogout}" in
+    restorePreviousLogout) good "Plasma reopens apps" "yes, the ones open at your last logout" ;;
+    restoreSavedSession)   good "Plasma reopens apps" "yes, your manually saved session" ;;
+    emptySession)          bad "Plasma reopens apps" "no: System Settings > Session > Desktop Session" ;;
+    *)                     note "Plasma reopens apps" "unknown setting: $mode" ;;
+  esac
+  echo
+  echo "What happened this boot (restore, logout):"
+  journalctl --user -u desktop-savestate -b -o short-precise 2>/dev/null \
+    | grep -E "restore|place  |saved layout|session |new login|running|\[warn\]|\[error\]" | tail -n 20 | sed 's/^/  /'
 }
 
 old_install_present() {
@@ -189,6 +250,9 @@ print(o.Layout(dbus_interface="local.savestate"))
   start)
     ensure_conf
     start_now
+    ;;
+  doctor)
+    doctor
     ;;
   floorp-setup)
     /usr/bin/python3 "$LIBDIR/savestate-floorp-setup"

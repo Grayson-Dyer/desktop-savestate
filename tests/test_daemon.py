@@ -234,9 +234,9 @@ d.ending["until"] = 0.0; d.on_prepare_shutdown(True); assert d.ending["until"] >
 d.tracked.clear(); d.desktops_now[:] = []; d.session_end[0] = None; d.ending["until"] = 0.0
 d.restore.update(until=0.0, pool=[], saved_desktops=[], floorp=[], claimed=set(), assigned={})
 clock[0] += 50; wall[0] += 3600
-d.load_restore()
+d.load_restore("kwin-A")
 assert len(d.restore["pool"]) == 4 and d.restore["floorp"] == [3], d.restore
-pool_id = id(d.restore["pool"]); d.load_restore(); assert id(d.restore["pool"]) == pool_id, "only once per login"
+pool_id = id(d.restore["pool"]); d.load_restore("kwin-A"); assert id(d.restore["pool"]) == pool_id, "only once per login"
 assert "Putting reopened windows back" in d.explain()
 upd2("Desktop 1", [])                                     # KWin reports the desktops
 mk("app-code-10.scope"); mk("app-org.kde.konsole-6.scope"); mk("app-floorp-desktop-3-888.scope")
@@ -286,7 +286,7 @@ assert not os.path.exists(out), "no relaunch when Plasma starts with an empty se
 d.restore["until"] = clock[0] + 100; clock[0] += 500
 assert d.place(601, "code", "main.py - api - Visual Studio Code", "{late}", False) == "done"
 # turned off in settings
-d.RESTORE = False; os.remove(d.RESTORED_MARK); d.restore["pool"] = []; d.load_restore(); assert d.restore["pool"] == []
+d.RESTORE = False; os.remove(d.RESTORED_MARK); d.restore["pool"] = []; d.load_restore("kwin-B"); assert d.restore["pool"] == []
 print("desktop memory OK")
 
 # --- 1.1.1: the performance changes keep behaviour -------------------------------
@@ -376,13 +376,13 @@ assert d.save_timer["id"] == 0 and json.load(_real_open(d.LAYOUT_FILE))["windows
 if os.path.exists(d.RESTORED_MARK): os.remove(d.RESTORED_MARK)
 d.restore.update(until=0.0, pool=[], saved_desktops=[], floorp=[], claimed=set(), assigned={})
 _real_open(d.LAYOUT_FILE, "w").write(json.dumps({"session_end": 1, "desktops": DESKS, "windows": []}))
-d.load_restore(); assert d.restore["until"] == 0.0
+d.load_restore("kwin-C"); assert d.restore["until"] == 0.0
 assert d.place(601, "code", "x", "{q}", False) == "done"
 os.remove(d.RESTORED_MARK)
 _real_open(d.LAYOUT_FILE, "w").write(json.dumps({"session_end": 1, "desktops": DESKS, "windows": [
     {"cls": "konsole", "title": "~ : fish", "desktops": [], "all": True, "floorp": None, "removed_at": None, "order": 1},
     {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 2}]}))
-d.load_restore(); assert d.restore["until"] > clock[0]
+d.load_restore("kwin-D"); assert d.restore["until"] > clock[0]
 assert d.place(602, "konsole", "~ : fish", "{k9}", False) == "all"
 assert d.place(601, "code", "Visual Studio Code", "{c9}", False) == "id2"     # a guess: keep going
 assert d.restore["until"] > clock[0] and d.place(601, "gimp", "x", "{g9}", False) == ""
@@ -398,4 +398,47 @@ assert d.on_monitor_message(None, other) == dbus.lowlevel.HANDLER_RESULT_HANDLED
 assert "set_exit_on_disconnect(False)" in _real_open("lib/desktop-savestate-daemon").read()
 d.session_ending(False)
 print("performance changes OK")
+
+# --- 1.1.2: telling logins apart -------------------------------------------------------
+kwin_pid = [os.getpid()]
+d.session_bus = types.SimpleNamespace(call_blocking=lambda *a: kwin_pid[0])
+def fresh_state():
+    d.restore.update(until=0.0, pool=[], saved_desktops=[], floorp=[], claimed=set(), assigned={}, placed=set())
+    d.kwin.update(key=None, recheck=True)
+LAYOUT2 = {"session_end": 1, "desktops": DESKS, "windows": [
+    {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 1}]}
+key_a = d.kwin_key(); assert key_a and key_a.startswith(f"{os.getpid()}:"), key_a
+# the runtime folder survived the logout: an OLD marker from the previous KWin is there
+_real_open(d.RESTORED_MARK, "w").write("123:456")
+_real_open(d.LAYOUT_FILE, "w").write(json.dumps(LAYOUT2)); fresh_state()
+d.check_login()
+assert d.kwin["key"] == key_a and d.restore["until"] > clock[0], "new KWin -> restore, despite the old marker"
+assert _real_open(d.RESTORED_MARK).read() == key_a
+d.check_login(); assert d.kwin["recheck"] is False, "nothing to re-check until KWin changes"
+# the service restarts within the same login: same KWin -> no second restore
+fresh_state(); d.check_login(); assert d.restore["until"] == 0.0 and "already done" in d.report["restore"]
+# KWin not on the bus yet: decide later
+fresh_state(); kwin_pid[0] = 999999999; d.check_login(); assert d.kwin["key"] is None and d.kwin["recheck"]
+kwin_pid[0] = os.getpid(); d.check_login(); assert d.kwin["key"] == key_a
+# log out and in while the service keeps running: KWin changes hands -> save, start fresh, restore
+for n in list(d.frozen): d.set_frozen(n, False)
+d.frozen.clear(); d.tracked.clear(); d.restore.update(until=0.0, pool=[]); d.session_end[0] = None
+upd2("Desktop 1", on("id1", W3))                    # last session: code on Desktop 2 (frozen)
+assert fz("app-code-9.scope") == "1" and d.tracked
+d.on_kwin_owner_changed("org.kde.KWin", ":1.5", ":1.9"); kwin_pid[0] = os.getppid()
+upd2("Desktop 1", [])                               # the new KWin's first report
+assert d.kwin["key"] != key_a and fz("app-code-9.scope") == "0", "old session's apps unfrozen"
+assert not d.tracked and d.restore["until"] > clock[0], "starts fresh and restores the last session"
+assert any(e["cls"] == "code" and e["desktops"] == ["id2"] for e in d.restore["pool"])
+# an old KWin script (no window ids) is reported once
+d.report["kwin_script"] = "?"
+upd2("Desktop 1", [[501, False, "Desktop 2", "code", "a", "normal", False]])
+assert d.report["kwin_script"].startswith("OLD")
+upd2("Desktop 1", on("id1", W3)); assert d.report["kwin_script"].startswith("current")
+# the doctor report
+rep_ = json.loads(d.doctor_report())
+for k in ("version", "kwin_script", "remembering", "saved_windows", "restore", "watch_logout", "frozen"):
+    assert k in rep_, k
+assert rep_["version"] == d.VERSION and rep_["restore"].startswith("in progress")
+print("login detection OK")
 print("daemon tests OK")

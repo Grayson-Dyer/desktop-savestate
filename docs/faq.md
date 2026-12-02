@@ -104,7 +104,8 @@ is moved back to its desktop, and per-desktop Floorp copies are reopened on thei
 desktops. Make sure Plasma reopens apps at login (System Settings → Session → Desktop
 Session → "On login, launch apps that were open"), and check what will be restored with
 `savestate layout`. For Floorp, turn on "Open previous windows and tabs" in each copy so
-their tabs come back too.
+their tabs come back too. If windows still don't go back, run `savestate doctor`: its
+"restore at login" line says what happened.
 
 ### How much does Desktop Save States itself use?
 
@@ -125,6 +126,6 @@ any systemd Linux, but window tracking relies on KWin, so other desktops are not
 ### Something is stuck. What do I do?
 
 `savestate thaw-all` unfreezes everything immediately, and `savestate pause` stops freezing
-until you run `savestate resume`. Then `savestate why` and `savestate log` show what was
-going on. If you think it's a bug, please
+until you run `savestate resume`. Then `savestate why`, `savestate doctor` and
+`savestate log` show what was going on. If you think it's a bug, please
 [open an issue](https://github.com/Grayson-Dyer/desktop-savestate/issues/new/choose).

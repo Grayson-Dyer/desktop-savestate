@@ -128,6 +128,7 @@ optional.
 | `savestate settings` | Change the freeze delay and swap timer |
 | `savestate log` | Watch it work, live |
 | `savestate start` | Start it now and check it's running |
+| `savestate doctor` | Check that everything is set up and working |
 | `savestate floorp-setup` / `floorp-undo` | One Floorp per desktop / back to one |
 | <kbd>Meta</kbd>+<kbd>K</kbd> | Keep the focused app running on other desktops (toggle) |
 

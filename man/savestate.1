@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.1.1" "User Commands"
+.TH SAVESTATE 1 "2026-12-01" "desktop\-savestate 1.1.2" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -94,8 +94,15 @@ Edit the timing settings (see \fBSETTINGS\fR); the service restarts when you sav
 Watch what it does, live: every freeze, thaw, swap and wake\-up.
 .TP
 .B savestate start
-Start it right now in the current session and report whether the service and the
-KWin script are running. Normally not needed: it starts at every login.
+Start (or restart) it right now in the current session, reloading the KWin script, and
+report whether both are running. Normally not needed: it starts at every login.
+.TP
+.B savestate doctor
+Check that everything is installed and working: the package, which \fBsavestate\fR runs,
+leftovers of the old script install, the service, the KWin script (loaded, and new enough
+to remember desktops), desktop memory and what happened to the restore at this login,
+logout and shutdown detection, and whether Plasma reopens apps at login. Ends with this
+boot's restore and logout log. Paste its output when reporting a problem.
 .TP
 .B savestate floorp\-setup
 Give each virtual desktop its own copy of Floorp. See \fBFLOORP\fR.
@@ -354,9 +361,10 @@ Nothing freezes at all
 \fBsavestate log\fR shows what it is doing.
 .TP
 Windows did not go back to their desktops after a restart
-Check that Plasma reopens apps at login (see \fBRESTORING AFTER A RESTART\fR) and that
-\fBsavestate layout\fR lists them before you restart. \fBsavestate log\fR shows a
-\(lqplace\(rq line for every window it moved after login.
+Run \fBsavestate doctor\fR: its \(lqrestore at login\(rq line says what happened (and
+the log at the end shows a \(lqplace\(rq line for every window it moved). Also check that
+Plasma reopens apps at login (see \fBRESTORING AFTER A RESTART\fR) and that
+\fBsavestate layout\fR lists your windows before you restart.
 .TP
 "Old home\-folder install found"
 Run \fB/usr/bin/savestate migrate\fR once.
