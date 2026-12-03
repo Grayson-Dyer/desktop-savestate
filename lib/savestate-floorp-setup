@@ -20,8 +20,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 
 HOME = os.path.expanduser("~")
 LAUNCH = os.path.join(HOME, ".local/share/desktop-savestate/floorp-launch")
@@ -152,6 +154,48 @@ def gib(n):
     return f"{n / 2**30:.1f} GiB"
 
 
+FICLONE = getattr(fcntl, "FICLONE", 0x40049409)   # (the constant arrived in Python 3.12)
+
+
+def clone_file(src, dst, *, follow_symlinks=True):
+    """shutil.copy2, made a reflink where the filesystem can (btrfs, CachyOS's default;
+    XFS; bcachefs): instant, and the copy takes no disk space until one of them
+    changes. Anywhere else (ext4...) it's an ordinary copy."""
+    try:
+        if not stat.S_ISREG(os.stat(src, follow_symlinks=follow_symlinks).st_mode):
+            raise OSError("not a regular file")         # (copy2 knows what to do)
+        with open(src, "rb") as s, open(dst, "wb") as d:
+            fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
+    except OSError:
+        return shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
+    shutil.copystat(src, dst, follow_symlinks=follow_symlinks)
+    return dst
+
+
+def can_reflink(folder):
+    """Do copies made in this folder share their data with the original (reflinks)?"""
+    a = b = None
+    try:
+        fd_a, a = tempfile.mkstemp(dir=folder)
+        fd_b, b = tempfile.mkstemp(dir=folder)
+        try:
+            os.write(fd_a, b"x" * 4096)
+            fcntl.ioctl(fd_b, FICLONE, fd_a)
+            return True
+        finally:
+            os.close(fd_a)
+            os.close(fd_b)
+    except OSError:
+        return False
+    finally:
+        for f in (a, b):
+            if f:
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+
+
 def sanitize(profile_dir):
     """Remove the Mozilla-account/Sync identity so copies don't clash with each other."""
     for f in ("signedInUser.json",):
@@ -278,21 +322,25 @@ def setup():
             "  (every window, including ones on other desktops), then run this again.")
 
     size = dir_size(main_dir)
-    need = size * (len(todo) + (0 if os.path.isdir(template) else 1)) * 1.05
+    shared = bool(todo or not os.path.isdir(template)) and can_reflink(root)
+    copies = len(todo) + (0 if os.path.isdir(template) else 1)
+    need = size * copies * (0.05 if shared else 1.05)   # reflinks: only a little metadata
     free = shutil.disk_usage(root).free
     say(f"Profile size:     {gib(size)}   copies to make: {len(todo)}   free space: {gib(free)}")
+    if shared and copies:
+        say("                  (as reflinks: instant, and no extra space until they change)")
     if need > free:
         die(f"Not enough free space (need about {gib(need)}).")
 
     ignore = shutil.ignore_patterns(*SKIP)
     os.makedirs(pdir, exist_ok=True)
     if not os.path.isdir(template):  # one snapshot all copies come from
-        shutil.copytree(main_dir, template, symlinks=True, ignore=ignore)
+        shutil.copytree(main_dir, template, symlinks=True, ignore=ignore, copy_function=clone_file)
         sanitize(template)
         ok("Snapshot of your profile saved")
     for k in todo:
         dest = os.path.join(pdir, f"desktop-{k}")
-        shutil.copytree(template, dest, symlinks=True, ignore=ignore)
+        shutil.copytree(template, dest, symlinks=True, ignore=ignore, copy_function=clone_file)
         relocate(dest, main_dir)
         ok(f"Desktop {k}: copy created")
 

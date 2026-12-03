@@ -11,9 +11,13 @@ Environment=SAVESTATE_RECLAIM_AFTER=120
 Environment=SAVESTATE_FREEZE_DELAY=2
 # Your own timings (see: savestate settings)
 EnvironmentFile=-%h/.config/desktop-savestate/settings.conf
-ExecStart=/usr/bin/python3 /usr/lib/desktop-savestate/desktop-savestate-daemon
+# -I: your own Python settings (PYTHONPATH and the like, e.g. from an AI or dev setup)
+# never reach the service
+ExecStart=/usr/bin/python3 -I /usr/lib/desktop-savestate/desktop-savestate-daemon
 # Safety net: whatever happens to the daemon, nothing stays frozen
 ExecStopPost=-/usr/bin/savestate thaw-all
+# It stops in well under a second; never hold up a logout or shutdown for long
+TimeoutStopSec=10
 Restart=on-failure
 RestartSec=2
 Slice=background.slice

@@ -29,7 +29,9 @@ See [How freezing works](how-it-works.md#what-a-frozen-program-notices).
 No. Apps you are using run exactly as before. Freezing and unfreezing are instant. The
 only delay you may notice is a short hitch when you return to an app whose memory was
 moved to swap after it had been frozen for a while; set `SAVESTATE_RECLAIM_AFTER=0` with
-`savestate settings` if you'd rather keep everything in RAM.
+`savestate settings` if you'd rather keep everything in RAM. Moving that memory runs at
+idle CPU priority, so it only uses CPU time nothing else wants: a game you're playing
+meanwhile isn't slowed down by it.
 
 ### Will my Discord call drop?
 
@@ -144,8 +146,10 @@ to Desktop; once `savestate doctor` says the restore has finished, nothing is mo
 
 ### How much does Desktop Save States itself use?
 
-Almost nothing: a small Python service that sleeps until you switch desktops or open a
-window (a few tens of MB of RAM, no measurable CPU), plus a tiny KWin script.
+Almost nothing: a small Python service (about 20 MB of RAM) that sleeps until you switch
+desktops or open a window. While apps are frozen it wakes every 15 seconds to look at the
+message bus, for a few milliseconds. The KWin script only runs when windows or desktops
+change, and sends one report per burst of changes.
 
 ### Does it work on X11, GNOME or other desktops?
 

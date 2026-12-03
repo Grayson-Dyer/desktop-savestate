@@ -22,16 +22,16 @@ resume_once() {
     printf 'user_pref("browser.sessionstore.resume_session_once", true);\n' >> "$prefs"
 }
 
-# 1-based position of the desktop you're on, asked from KWin. Desktop ids are
-# plain UUIDs, each listed right after its position: a(uss) N  0 "id" "name"  1 ...
+# 1-based position of the desktop you're on, asked from KWin (one call for both
+# properties: this runs every time a link opens). Desktop ids are plain UUIDs, each
+# listed right after its position: a(uss) N  0 "id" "name"  1 ...
 current_desktop() {
-  local cur desks i
+  local out cur desks i
   local -a tok
-  cur=$(busctl --user get-property org.kde.KWin /VirtualDesktopManager \
-          org.kde.KWin.VirtualDesktopManager current 2>/dev/null) || return 1
+  out=$(busctl --user get-property org.kde.KWin /VirtualDesktopManager \
+          org.kde.KWin.VirtualDesktopManager current desktops 2>/dev/null) || return 1
+  { IFS= read -r cur; IFS= read -r desks; } <<< "$out"
   cur=${cur#s \"}; cur=${cur%\"}                    # s "id"  ->  id
-  desks=$(busctl --user get-property org.kde.KWin /VirtualDesktopManager \
-            org.kde.KWin.VirtualDesktopManager desktops 2>/dev/null) || return 1
   read -ra tok <<< "$desks"
   for (( i = 1; i < ${#tok[@]}; i++ )); do
     if [[ "${tok[i]}" == "\"$cur\"" && "${tok[i-1]}" =~ ^[0-9]+$ ]]; then
@@ -75,7 +75,15 @@ if (( restoring )); then
   # that belongs on another desktop can't pull you over there when it starts.
   unset XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID
 fi
-if (( n >= 2 )) && ! grep -qs 'browser.startup.page' "$dir/user.js"; then
+has_startup_page() {   # (bash only: no grep to start on every launch)
+  local line
+  [[ -r "$1" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == *browser.startup.page* ]] && return 0
+  done < "$1"
+  return 1
+}
+if (( n >= 2 )) && ! has_startup_page "$dir/user.js"; then
   # A copy is a save state: it always reopens its windows and tabs (unless you've
   # chosen your own startup page in this copy's user.js).
   printf '%s\n' '// Added by Desktop Save States: reopen your windows and tabs at every start' \
@@ -84,8 +92,9 @@ fi
 
 # Is that profile already running? (Floorp holds a lock on .parentlock while open,
 # even while frozen.) If yes, Floorp hands our request to it; if not, start it fresh.
+# (-I -S: a bare Python starts in half the time; fcntl is all this needs.)
 extra=()
-if /usr/bin/python3 -c 'import fcntl, sys
+if /usr/bin/python3 -I -S -c 'import fcntl, sys
 f = open(sys.argv[1], "a")
 fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$dir/.parentlock" 2>/dev/null; then
   extra=(--new-instance)

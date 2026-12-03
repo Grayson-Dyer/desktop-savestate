@@ -28,50 +28,65 @@ function isMain(w) {   // windows whose opening/closing should trigger a re-chec
     return !!w && w.pid > 0 && (w.normalWindow || w.dialog);
 }
 
-function onCurrentDesktop(w, cur) {
-    if (w.onAllDesktops) return true;           // pinned to all desktops = keep running
-    const ds = w.desktops || [];
-    for (let i = 0; i < ds.length; i++) {
-        if (ds[i] && cur && ds[i].id === cur.id) return true;
-    }
-    return false;
-}
-
-function desktopLabel(w) {
-    if (w.onAllDesktops) return "All desktops";
-    const ds = w.desktops || [];
-    const names = [];
-    for (let i = 0; i < ds.length; i++) if (ds[i]) names.push(ds[i].name);
-    return names.join(", ");
-}
-
-function desktopIds(w) {
-    const ds = w.desktops || [];
-    const ids = [];
-    for (let i = 0; i < ds.length; i++) if (ds[i]) ids.push(String(ds[i].id));
-    return ids;
-}
-
 function winId(w) {
     return String(w.internalId);
 }
 
+// Everything is read from KWin once per window: this runs inside the compositor, and
+// each read of a window's desktop list makes KWin build a new list.
 function sync() {
     const cur = workspace.currentDesktop;
+    const curId = cur ? cur.id : null;
     const wins = workspace.windowList();
     const out = [];
     for (let i = 0; i < wins.length; i++) {
         const w = wins[i];
-        if (!w || !(w.pid > 0) || w.deleted) continue;
-        out.push([w.pid, onCurrentDesktop(w, cur), desktopLabel(w),
+        if (!w) continue;
+        const pid = w.pid;
+        if (!(pid > 0) || w.deleted) continue;
+        const pinned = !!w.onAllDesktops;     // pinned to all desktops = keep running
+        const ds = w.desktops || [];
+        let here = pinned;
+        const names = [], ids = [];
+        for (let j = 0; j < ds.length; j++) {
+            const d = ds[j];
+            if (!d) continue;
+            const id = d.id;
+            if (curId !== null && id === curId) here = true;
+            names.push(d.name);
+            ids.push(String(id));
+        }
+        out.push([pid, here, pinned ? "All desktops" : names.join(", "),
                   String(w.resourceClass || ""), String(w.caption || ""),
-                  kind(w), !!w.fullScreen, desktopIds(w), winId(w)]);
+                  kind(w), !!w.fullScreen, ids, winId(w)]);
     }
     const desks = [];
     const all = workspace.desktops || [];
     for (let i = 0; i < all.length; i++) desks.push([String(all[i].id), String(all[i].name)]);
     const payload = { current: cur ? cur.name : "", desktops: desks, windows: out };
     callDBus(SVC, OBJ, IFACE, "Update", JSON.stringify(payload));
+}
+
+// One report per burst of changes: when many windows open or close together (logging
+// in or out, an app closing all its windows, a window moved to another desktop that you
+// follow), KWin sends one report instead of one per window. A zero-length timer fires as
+// soon as KWin has handled the events at hand, so a desktop switch still goes out at once.
+let syncTimer = null;
+try {
+    syncTimer = new QTimer();
+    syncTimer.singleShot = true;
+    syncTimer.interval = 0;
+    syncTimer.timeout.connect(sync);
+} catch (e) {
+    syncTimer = null;               // no timers here: report every change right away
+}
+
+function requestSync() {
+    if (syncTimer === null) {
+        sync();
+    } else if (!syncTimer.active) {
+        syncTimer.start();
+    }
 }
 
 // ---- Putting reopened windows back on their desktop after login ----------------
@@ -121,7 +136,7 @@ function askPlace(w, refine) {
 
 function watch(w) {
     if (!w || !w.desktopsChanged) return;
-    w.desktopsChanged.connect(sync);
+    w.desktopsChanged.connect(requestSync);
 }
 
 // Meta+K: keep the app you're looking at running when you leave its desktop
@@ -143,7 +158,7 @@ workspace.windowAdded.connect(function (w) {
         // tell several windows of the same app apart.
         if (w.captionChanged) w.captionChanged.connect(function () { askPlace(w, true); });
     }
-    if (isMain(w)) sync();
+    if (isMain(w)) requestSync();
 });
 workspace.windowRemoved.connect(function (w) {
     let main = true;
@@ -153,7 +168,7 @@ workspace.windowRemoved.connect(function (w) {
     } catch (e) {
         main = true;
     }
-    if (main) sync();
+    if (main) requestSync();
 });
-workspace.currentDesktopChanged.connect(function () { sync(); });
+workspace.currentDesktopChanged.connect(requestSync);
 sync();

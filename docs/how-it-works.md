@@ -179,11 +179,17 @@ the same way. Save important work as usual, or hibernate.
 ## Under the hood
 
 - Each app KDE starts runs in its own systemd scope (a cgroup) under `app.slice`.
-- The KWin script reports every window, its desktop and its type over D-Bus.
+- The KWin script reports every window, its desktop and its type over D-Bus, once per
+  burst of changes (a zero-length `QTimer` fires as soon as KWin has handled the events
+  at hand), reading each window's properties once.
 - The service maps each window to its app's scope and writes `1` or `0` to that scope's
-  `cgroup.freeze` file (cgroup v2 freezer).
-- Memory is moved to swap by writing to the scope's `memory.reclaim` file, in small steps at
-  low priority, and the move stops immediately if you switch back.
+  `cgroup.freeze` file (cgroup v2 freezer). While an app stays frozen, later reports only
+  read that file, at most every 5 seconds per app: a write takes the kernel's
+  cgroup-wide lock even when nothing changes.
+- Memory is moved to swap by a short-lived child process that writes the app's size to
+  the scope's `memory.reclaim` file at idle CPU priority (`SCHED_IDLE`): the kernel then
+  compresses it into zram on CPU time nothing else wants. Switching back to the app kills
+  that process, which stops the move at once; one app is moved at a time.
 - App launches are watched through systemd's `UnitNew` signal to wake a frozen copy of the
   same app.
 - While anything is frozen, the service reads the message bus's own figures every 15

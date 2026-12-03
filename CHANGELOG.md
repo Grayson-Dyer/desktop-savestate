@@ -6,6 +6,56 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-02
+
+Lighter on the machine, for gaming and heavy workstation use. Everything works as before.
+
+### Changed
+- **Moving a frozen app's memory to swap never competes with what you're doing.** A
+  short-lived child process does it at idle CPU priority (`SCHED_IDLE`), so compressing
+  gigabytes into zram only uses CPU time nothing else wants: a game you're playing
+  meanwhile keeps every cycle it asks for. Switching back to the app ends that process at
+  once (before, the current 256 MiB step finished first), and the service itself never
+  waits on it. Before, a worker thread did it at nice 10.
+- **Reports from KWin are about 5 times cheaper while apps are frozen.** Every report
+  wrote each frozen app's `cgroup.freeze` again, which takes the kernel's cgroup-wide lock
+  even when nothing changes (1.3 ms per report with 9 apps frozen in the test setup, now
+  0.27 ms). A report now only reads it, at most every 5 seconds per app, and freezes the
+  app again if something else thawed it.
+- **The KWin script sends one report per burst of changes** (logging in or out, an app
+  closing all its windows, moving a window to a desktop and following it) and reads each
+  window's desktops from KWin once per report instead of three times. It runs inside the
+  compositor; a desktop switch is still reported at once.
+- **Opening a link or starting Floorp is quicker** with per-desktop Floorp: one call to
+  KWin instead of two (about 6 ms), a bare Python (`-I -S`) for the check whether the
+  profile is already open (a few ms, more with many Python packages installed), and no
+  `grep`.
+- **Per-desktop Floorp copies take no extra disk space on btrfs** (CachyOS's default), XFS
+  and bcachefs: `savestate floorp-setup` makes them as reflinks, so they're made instantly
+  and only grow by what changes in each (4 copies of a 24 MiB test profile: 96 MiB before,
+  0 now). On ext4 they're ordinary copies, as before. Copies you already have aren't
+  touched.
+- Freezing and thawing use plain system calls (3 per app instead of 7).
+- While apps are frozen, the service's timers share their wakeups, and thawing an app
+  cancels its planned move to swap (before, a timer still fired 2 minutes later for
+  nothing). One thread fewer, and `queue`, `shutil` and `subprocess` aren't loaded.
+
+### Fixed
+- `savestate why`, `layout` and `doctor` could run a `json.py` or `dbus.py` from the folder
+  you ran them in, and Python settings meant for other tools (`PYTHONPATH` and the like,
+  e.g. from an AI or development setup) reached the service and the commands. Python now
+  always runs with `-I`.
+- The Floorp copies the service reopens after login left a zombie process behind once you
+  closed them (until the service restarted). They're collected now.
+- On a message bus that can't show its queues (anything but dbus-broker), every frozen
+  app was woken 15 seconds after the first freeze rather than after 2 minutes, and every
+  end of a read asked the bus for figures it can't give (a call that can wait 3 seconds).
+- The record of which apps recently read their messages (for the log) only ever grew.
+- The service's stop timeout is 10 seconds (was 90): it stops in well under a second, so a
+  problem can't hold up a logout or shutdown for a minute and a half.
+- Tests: one failed whenever the shell running it was over 90 seconds old (it stood in for
+  a newly started KWin), and one depended on Python's set order.
+
 ## [1.1.6] - 2026-12-02
 
 ### Fixed
@@ -193,7 +243,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.6...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.0
 [1.1.6]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.6
 [1.1.5]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.5
 [1.1.4]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.4

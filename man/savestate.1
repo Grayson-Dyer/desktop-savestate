@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.1.6" "User Commands"
+.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.2.0" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -151,8 +151,11 @@ you are on.
 Making copies needs Floorp completely closed (\fBsavestate pause\fR, then quit Floorp with
 Ctrl+Shift+Q). Run it again after adding desktops; existing copies are never touched.
 .IP \(bu 2
-The copies live in your Floorp folder under \fIsavestate\-profiles/\fR and take about as
-much disk space as your profile each. The setup shows the size and free space first.
+The copies live in your Floorp folder under \fIsavestate\-profiles/\fR. On btrfs
+(CachyOS's default), XFS and bcachefs they are reflinks: made instantly, and they take no
+extra disk space until a copy changes (each then grows only by what differs). Elsewhere
+(ext4) each takes about as much space as your profile. The setup shows the size and free
+space first.
 .IP \(bu 2
 Plasma's older session restore would start every Floorp copy as your Desktop 1 profile
 at login (Firefox\-based browsers do not tell it which profile they run), leaving extra
@@ -220,7 +223,8 @@ Unchanged: memory in RAM, GPU memory in VRAM. No CPU is used and no new work is 
 the GPU.
 .TP
 .B Frozen longer than SAVESTATE_RECLAIM_AFTER (120 s)
-Its normal memory is moved to swap at low priority. With zram (CachyOS's default) that
+Its normal memory is moved to swap at idle priority: only CPU time nothing else wants is
+used for it, so a game you play meanwhile isn't slowed down. With zram (CachyOS's default) that
 means compressed memory, still in RAM but typically two to three times smaller; only if
 zram fills up does anything go to a disk swap partition. File data it had cached is
 dropped and read again from disk when needed. \fBGPU memory is never moved\fR: a frozen

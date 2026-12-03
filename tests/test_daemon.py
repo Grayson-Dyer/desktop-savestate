@@ -33,12 +33,19 @@ def _add_seconds(s, f, *a):
     return _add_timer(_which(f), f, *a)
 def _which(f):
     return {"_save_now": save_timers, "_queue_reclaim": reclaim_timers,
-            "_relaunch_floorp": floorp_timers}.get(f.__name__, timers)
+            "_relaunch_floorp": floorp_timers, "check_bus": bus_timers}.get(f.__name__, timers)
+child_watches = []   # (pid, callback, args): processes the service asked GLib to watch
+def finish_children():
+    """Wait for the processes the service started and report their ends, as GLib would."""
+    while child_watches:
+        pid, f, a = child_watches.pop(0)
+        f(pid, os.waitpid(pid, 0)[1], *a)
 repo.GLib = types.SimpleNamespace(
     timeout_add_seconds=_add_seconds,
     timeout_add=lambda ms, f, *a: _add_timer({"check_bus": bus_timers, "_end_drain": refreeze_timers}
                                              .get(f.__name__, delay_timers), f, *a),
-    idle_add=lambda f, *a: f(*a), source_remove=_remove_timer, SOURCE_REMOVE=False, SOURCE_CONTINUE=True)
+    idle_add=lambda f, *a: f(*a), source_remove=_remove_timer, SOURCE_REMOVE=False, SOURCE_CONTINUE=True,
+    PRIORITY_DEFAULT=0, child_watch_add=lambda prio, pid, f, *a: child_watches.append((pid, f, a)) or len(child_watches))
 for n,m in {"dbus":dbus,"dbus.lowlevel":dbus.lowlevel,"dbus.service":dbus.service,"dbus.mainloop":dbus.mainloop,"dbus.mainloop.glib":glibmod,"gi":gi,"gi.repository":repo}.items():
     sys.modules[n]=m
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
@@ -118,7 +125,11 @@ upd("Desktop 1", [[104, True, "Desktop 1", "g", "g"]]); assert "app-code-2.scope
 open(d.PAUSE_FILE,"w").write(""); upd("Desktop 1", [[101, False, "Desktop 2", "floorp", "y"]]); assert not d.frozen and fz("app-floorp-1.scope")=="0"
 os.remove(d.PAUSE_FILE)
 open(os.path.join(tmp,"app-vesktop-3.scope","cgroup.freeze"),"w").write("1"); d.thaw_leftovers(); assert fz("app-vesktop-3.scope")=="0"
-upd("Desktop 1", [[101, False, "Desktop 2", "floorp", "y"]]); d.reclaim("app-floorp-1.scope"); assert d.frozen["app-floorp-1.scope"]["reclaimed"]
+upd("Desktop 1", [[101, False, "Desktop 2", "floorp", "y"]])
+while reclaim_timers: reclaim_timers.pop(0)()      # its time is up: moved to swap by a child process
+finish_children()
+assert d.frozen["app-floorp-1.scope"]["reclaimed"] and not d.reclaiming["pid"]
+assert open(os.path.join(tmp, "app-floorp-1.scope", "memory.reclaim")).read() == str(600 << 20), "all of it, in one go"
 
 # --- v4 safety guards ---
 for n in ["app-Alacritty@b94c.service", "app-floorp-1.scope"]:
@@ -295,6 +306,7 @@ _t.sleep(0.5)
 d.restore.update(floorp=[2, 3, 4], claimed={3})
 d.launch_missing_floorp(); _t.sleep(0.5); locker.wait()
 assert open(out).read().split() == ["2"], open(out).read()
+assert len(child_watches) <= 1, "one launch, collected when it ends (no zombie)"; finish_children()
 os.makedirs(os.path.expanduser("~/.config"), exist_ok=True)
 open(os.path.expanduser("~/.config/ksmserverrc"), "w").write("[General]\nloginMode=emptySession\n")
 os.remove(out); d.restore.update(floorp=[2], claimed=set()); d.launch_missing_floorp(); _t.sleep(0.3)
@@ -368,9 +380,9 @@ go("id1"); assert fz("app-code-9.scope") == "1" and len(reclaim_timers) == 1
 first = reclaim_timers.pop()
 clock[0] += 1; go("id2"); clock[0] += 1; go("id1")   # thawed, frozen again
 assert len(reclaim_timers) == 1
-first(); assert d.reclaim_queue.empty(), "timer from an earlier freeze does nothing"
-reclaim_timers.pop()(); assert d.reclaim_queue.get_nowait() == "app-code-9.scope"
-d.frozen["app-code-9.scope"]["reclaimed"] = True
+first(); assert not d.reclaim_jobs and not d.reclaiming["pid"], "timer from an earlier freeze does nothing"
+reclaim_timers.pop()(); assert d.reclaiming["name"] == "app-code-9.scope"
+finish_children(); assert d.frozen["app-code-9.scope"]["reclaimed"]
 d.RECLAIM_AFTER = 0; clock[0] += 1; go("id2"); go("id1")
 assert reclaim_timers == [], "swap turned off: no timers"
 d.RECLAIM_AFTER = 120
@@ -443,7 +455,9 @@ for n in list(d.frozen): d.set_frozen(n, False)
 d.frozen.clear(); d.tracked.clear(); d.restore.update(until=0.0, pool=[]); d.session_end[0] = None
 upd2("Desktop 1", on("id1", W3))                    # last session: code on Desktop 2 (frozen)
 assert fz("app-code-9.scope") == "1" and d.tracked
-d.on_kwin_owner_changed("org.kde.KWin", ":1.5", ":1.9"); kwin_pid[0] = os.getppid()
+# (the new KWin: a process that has just started, as after a real login)
+new_kwin = _sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+d.on_kwin_owner_changed("org.kde.KWin", ":1.5", ":1.9"); kwin_pid[0] = new_kwin.pid
 upd2("Desktop 1", [])                               # the new KWin's first report
 assert d.kwin["key"] != key_a and fz("app-code-9.scope") == "0", "old session's apps unfrozen"
 assert not d.tracked and d.restore["until"] > clock[0], "starts fresh and restores the last session"
@@ -458,6 +472,7 @@ rep_ = json.loads(d.doctor_report())
 for k in ("version", "kwin_script", "remembering", "saved_windows", "restore", "watch_logout", "frozen"):
     assert k in rep_, k
 assert rep_["version"] == d.VERSION and rep_["restore"].startswith("in progress")
+new_kwin.kill(); new_kwin.wait()
 print("login detection OK")
 
 # --- 1.1.3: restore only right after a real login -----------------------------------
@@ -659,4 +674,60 @@ replies["GetConnectionUnixProcessID"] = broker.pid
 assert d.bus_process() is None and d.bus_health() is None
 broker.kill(); broker.wait(); broker.stdout.close(); d.log = _log
 print("bus open files OK")
+
+# --- 1.2.0: lighter on the machine ---------------------------------------------------------
+d.FREEZE_DELAY = 0; d.RECLAIM_AFTER = 120
+for n in list(d.frozen): d.unfreeze(n)
+d.pending.clear(); d.kept.clear(); d.protected.clear(); d.grace.clear(); d.draining.clear()
+open(d.EXCLUDE_FILE, "w").write("")
+for n in ("app-big-1.scope", "app-big-2.scope"): mk(n)
+pidmap.update({701: "app-big-1.scope", 702: "app-big-2.scope"}); d.scope_of = lambda pid: pidmap.get(pid)
+def big(vis1, vis2):
+    return [[701, vis1, "Desktop 2", "big", "b1", "normal", False, ["d2"], "{b1}"],
+            [702, vis2, "Desktop 2", "big", "b2", "normal", False, ["d2"], "{b2}"]]
+def upd3(wins): d.SaveState().Update(json.dumps({"current": "Desktop 1", "windows": wins}))
+logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+reclaim_timers.clear(); child_watches.clear()
+upd3(big(False, False)); assert fz("app-big-1.scope") == "1" and fz("app-big-2.scope") == "1"
+# thawing cancels the planned move to swap (no stale wakeups 2 minutes later)
+assert len(reclaim_timers) == 2
+upd3(big(True, True)); assert reclaim_timers == [] and not d.frozen
+# reports while apps stay frozen: nothing written to the kernel's freezer, a look every 5 s
+upd3(big(False, False)); writes = []; _sf = d.set_frozen
+d.set_frozen = lambda n, on: writes.append((n, on)) or _sf(n, on)
+for _ in range(20): upd3(big(False, False))
+assert writes == [], "nothing written while they stay frozen"
+open(os.path.join(tmp, "app-big-1.scope", "cgroup.freeze"), "w").write("0")   # something else thawed it
+upd3(big(False, False)); assert fz("app-big-1.scope") == "0", "not looked at again within 5 s"
+clock[0] += 5; upd3(big(False, False))
+assert fz("app-big-1.scope") == "1" and writes == [("app-big-1.scope", True)], "frozen again; the other only read"
+d.set_frozen = _sf
+# moving memory to swap: a child process at idle CPU priority, one app at a time
+fifo = os.path.join(tmp, "app-big-1.scope", "memory.reclaim"); os.remove(fifo); os.mkfifo(fifo)  # a slow one
+upd3(big(True, True)); reclaim_timers.clear()
+upd3(big(False, True)); upd3(big(False, False))       # app-big-1 frozen first, then app-big-2
+while reclaim_timers: reclaim_timers.pop(0)()
+assert d.reclaiming["name"] == "app-big-1.scope" and d.reclaim_jobs == ["app-big-2.scope"], "one at a time"
+child = d.reclaiming["pid"]
+for _ in range(200):
+    if os.sched_getscheduler(child) == os.SCHED_IDLE: break
+    _t.sleep(0.01)
+assert os.sched_getscheduler(child) == os.SCHED_IDLE, "it only gets CPU time nothing else wants"
+assert open(f"/proc/{child}/comm").read().strip() == "savestate-swap", "named for what it does (top, htop)"
+# you switch back to it: its move stops at once (the child is ended), the next app's starts
+upd3(big(True, False)); assert "app-big-1.scope" not in d.frozen and fz("app-big-1.scope") == "0"
+finish_children()
+assert d.frozen["app-big-2.scope"]["reclaimed"] and not d.reclaiming["pid"] and not d.reclaim_jobs
+assert [l for l in logs if l.startswith("swap")] == ["swap   app-big-2.scope  600 MiB -> 600 MiB in RAM"], logs
+# an app gone in the meantime: nothing to report
+os.remove(fifo); upd3(big(False, False)); logs.clear()
+while reclaim_timers: reclaim_timers.pop(0)()
+finish_children(); assert not d.frozen["app-big-1.scope"]["reclaimed"] and not logs, logs
+# the "drain" log's memory of apps stays small: entries older than 10 minutes go
+d.drain_logged.clear(); d.drain_logged.update({f"app-old-{i}.scope": clock[0] - 700 for i in range(50)})
+d.drain("app-big-1.scope", "a test"); assert list(d.drain_logged) == ["app-big-1.scope"]
+d.stop_draining("app-big-1.scope")
+for n in list(d.frozen): d.unfreeze(n)
+d.log = _log
+print("lighter on the machine OK")
 print("daemon tests OK")

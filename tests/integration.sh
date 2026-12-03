@@ -44,7 +44,7 @@ ok '[ "$(cat $S/app-code-1.scope/cgroup.freeze)" = 1 ]' "frozen after the delay 
 ok '[ "$(cat $S/app-floorp-desktop-2-5.scope/cgroup.freeze)" = 0 ]' "visible app untouched"
 # 2. after RECLAIM_AFTER (1 s) its memory is moved to swap by the worker thread
 sleep 1.6
-ok '[ -s $S/app-code-1.scope/memory.reclaim ]' "memory moved to swap (timer with arguments + queue + worker)"
+ok '[ -s $S/app-code-1.scope/memory.reclaim ]' "memory moved to swap (timer, then a child process at idle priority)"
 ok 'grep -q "^swap   app-code-1.scope" $T/log' "logged the swap"
 # 3. switch to Desktop 2: instant thaw
 upd '{"current":"Desktop 2","desktops":'"$D"',"windows":[[101,true,"Desktop 2","code","api","normal",false,["d2"],"{c}"],[102,false,"Desktop 1","floorp","yt","normal",false,["d1"],"{f}"]]}'

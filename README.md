@@ -41,7 +41,8 @@ using, and it never kills or restarts anything.
 - **Instant pause and resume:** uses the Linux kernel's cgroup freezer. Nothing is saved or
   copied, so switching is instant both ways.
 - **Frees resources:** paused apps use zero CPU, and their memory moves to compressed swap
-  after two minutes (configurable).
+  after two minutes (configurable), using only CPU time nothing else wants, so it never
+  slows down a game.
 - **Smart about what to pause:** never touches apps with a window on your current desktop,
   pinned windows, background services, or any part of the desktop itself.
 - **Meta+K:** keep the app you're looking at running on other desktops, for calls,

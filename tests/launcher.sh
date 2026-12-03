@@ -9,13 +9,19 @@ printf "FLOORP_CMD=(floorp)\nFLOORP_ROOT='%s'\nFLOORP_MAIN_NAME='main'\nFLOORP_M
   "$T" "$T" > "$T/home/.config/desktop-savestate/floorp.conf"
 
 # Fake KWin desktops (CUR = current desktop id) and the service's restore answer (CLAIM)
+# (like the real busctl: one line per property asked for; every call is logged)
 cat > "$T/bin/busctl" <<'EOF'
 #!/bin/bash
+echo "$*" >> "$BUSCTL_LOG"
 case "$*" in
-  *FloorpRestoreNext*) echo "s \"${CLAIM:-}\"" ;;
-  *" current")         echo "s \"$CUR\"" ;;
-  *" desktops")        echo 'a(uss) 4 0 "id1" "Desktop 1" 1 "id2" "Desktop 2" 2 "id3" "Desktop 3" 3 "id4" "Desktop 4"' ;;
+  *FloorpRestoreNext*) echo "s \"${CLAIM:-}\""; exit 0 ;;
 esac
+for prop in "$@"; do
+  case "$prop" in
+    current)  echo "s \"$CUR\"" ;;
+    desktops) echo 'a(uss) 4 0 "id1" "Desktop 1" 1 "id2" "Desktop 2" 2 "id3" "Desktop 3" 3 "id4" "Desktop 4"' ;;
+  esac
+done
 EOF
 # systemd-run stands in for Floorp starting: show its arguments and focus permission
 printf '#!/bin/bash\nshift 7\necho "token=${XDG_ACTIVATION_TOKEN:-none} $*"\n' > "$T/bin/systemd-run"
@@ -26,8 +32,8 @@ launch() {   # launch [VAR=value ...] -- [floorp args...]
   local -a envs=()
   while [[ $# -gt 0 && "$1" != -- ]]; do envs+=("$1"); shift; done
   shift
-  env HOME="$T/home" PATH="$T/bin:$PATH" XDG_ACTIVATION_TOKEN=tok123 "${envs[@]}" \
-    bash bin/savestate-floorp "$@" 2>&1
+  env HOME="$T/home" PATH="$T/bin:$PATH" XDG_ACTIVATION_TOKEN=tok123 BUSCTL_LOG="$T/busctl.log" \
+    "${envs[@]}" bash bin/savestate-floorp "$@" 2>&1
 }
 FAILS=0
 ok() { if eval "$1"; then echo "  ok    $2"; else echo "  FAIL  $2"; FAILS=$((FAILS+1)); fi; }
@@ -49,15 +55,21 @@ ok '[ "$(lines $T/savestate-profiles/desktop-3/user.js)" = 1 ]' "every copy reop
 out=$(launch CUR=id1 CLAIM= --)
 ok '[[ "$out" == *"-P main"* ]] && [ ! -e $T/main/user.js ]' "your main profile is left alone"
 # 5. A link opens in the current desktop's copy, with focus, and never asks for a restore
+: > "$T/busctl.log"
 out=$(launch CUR=id2 CLAIM=4 -- https://example.com)
 ok '[[ "$out" == *"-P desktop-2"* && "$out" == *"https://example.com"* && "$out" == token=tok123* ]]' \
    "links open in this desktop's copy (no restore hand-out)"
+ok '[ "$(grep -c . "$T/busctl.log")" = 1 ] && grep -q " current desktops$" "$T/busctl.log"' \
+   "a link asks KWin once (both properties in one call)"
 # 6. Your own startup page in a copy is respected; nothing is added twice
 printf 'user_pref("browser.startup.page", 1);\n' > "$T/savestate-profiles/desktop-4/user.js"
 launch CUR=id4 CLAIM= -- >/dev/null; launch CUR=id2 CLAIM= -- >/dev/null
 ok 'grep -q "page\", 1)" $T/savestate-profiles/desktop-4/user.js && [ "$(lines $T/savestate-profiles/desktop-4/user.js)" = 1 ]' \
    "your own startup page wins"
 ok '[ "$(lines $T/savestate-profiles/desktop-2/user.js)" = 1 ]' "never added twice"
+printf 'user_pref("browser.startup.page", 0);' > "$T/savestate-profiles/desktop-3/user.js"   # no newline at the end
+launch CUR=id3 CLAIM= -- >/dev/null
+ok '[ "$(lines $T/savestate-profiles/desktop-3/user.js)" = 1 ]' "found on a last line without a newline too"
 # 7. After login Desktop 1's own profile is reopened too: in the background, settings untouched
 out=$(launch CUR=id3 CLAIM=1 --)
 ok '[[ "$out" == *"-P main"* && "$out" == token=none* ]] && [ ! -e $T/main/user.js ]' \

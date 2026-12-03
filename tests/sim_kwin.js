@@ -95,4 +95,39 @@ console.log("done ok");
 workspace.activeWindow = wins[1]; shortcuts["Meta+K"]();
 assert.deepStrictEqual(last("ToggleKeep").slice(4), [20, "floorp"]);
 console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
+// With KWin's timers (QTimer, as in Plasma 6): a burst of changes goes out as one report
+{
+    const vm = require("vm");
+    const due = [];
+    function QTimer() {
+        const t = this;
+        Object.assign(t, { singleShot: false, interval: -1, active: false, timeout: Sig() });
+        t.start = () => { t.active = true; due.push(t); };
+    }
+    const flush = () => { while (due.length) { const t = due.shift(); t.active = false; t.timeout.emit(); } };
+    const sent = [];
+    const ws = { currentDesktop: D1, desktops: [D1, D2], windowList: () => list,
+                 windowAdded: Sig(), windowRemoved: Sig(), currentDesktopChanged: Sig() };
+    const list = [W(10, [D1]), W(20, [D2])];
+    vm.runInNewContext(fs.readFileSync("kwin/contents/code/main.js", "utf8"),
+                       { workspace: ws, callDBus: (...a) => sent.push(a), registerShortcut: () => {}, QTimer });
+    const updates = () => sent.filter(c => c[3] === "Update");
+    assert.strictEqual(updates().length, 1, "the first report goes out right away");
+    assert.ok(due.length === 0);
+    for (let i = 0; i < 5; i++) { const w = W(100 + i, [D2]); list.push(w); ws.windowAdded.emit(w); }
+    list[0].desktops = [D2]; list[0].desktopsChanged.emit();
+    ws.currentDesktop = D2; ws.currentDesktopChanged.emit();
+    assert.strictEqual(updates().length, 1, "nothing sent in the middle of a burst");
+    assert.strictEqual(due.length, 1, "one timer for the whole burst");
+    flush();
+    assert.strictEqual(updates().length, 2, "one report for the whole burst");
+    const q = JSON.parse(updates().at(-1)[4]);
+    assert.strictEqual(q.current, "Desktop 2");
+    assert.deepStrictEqual(q.windows.map(w => w[1]), [true, true, true, true, true, true, true]);
+    ws.currentDesktop = D1; ws.currentDesktopChanged.emit(); flush();
+    assert.strictEqual(updates().length, 3, "a desktop switch on its own: sent as soon as KWin is done with it");
+    const gone = list.pop(); ws.windowRemoved.emit(gone); flush();
+    assert.strictEqual(JSON.parse(updates().at(-1)[4]).windows.length, 6, "closed window no longer reported");
+    console.log("one report per burst ok");
+}
 console.log("kwin script tests OK");

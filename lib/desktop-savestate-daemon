@@ -31,15 +31,13 @@ import errno
 import fcntl
 import json
 import os
-import queue
 import re
 import resource
-import shutil
 import signal
-import subprocess
 import sys
 import threading
 import time
+import warnings
 
 import dbus
 import dbus.lowlevel
@@ -62,7 +60,10 @@ GRACE = 8          # seconds a relaunched app stays awake to open its new window
 # Wait this long after an app's last window leaves your desktop before freezing it,
 # so it can finish closing menus/popups/fullscreen transitions (thawing is instant).
 FREEZE_DELAY = float(os.environ.get("SAVESTATE_FREEZE_DELAY", "2"))
-CHUNK = 256 << 20  # reclaim in 256 MiB steps so a thaw can interrupt it
+# How often (seconds) a report from KWin checks that a frozen app is still frozen, in
+# case something else thawed it. Only a read: writing cgroup.freeze takes the kernel's
+# cgroup-wide lock even when nothing changes, and reports can come many times a second.
+REASSERT_EVERY = 5
 # A frozen app can't read its D-Bus messages, so they queue up in the message bus.
 # All of your programs share one allowance there (about 264 MiB with dbus-broker's
 # usual settings), and once it's used up dbus-broker disconnects programs that are
@@ -80,7 +81,7 @@ BUS_BREATHE_EVERY = 120     # if the bus can't show its queues: every frozen app
 # services and uses two per connected program, so about 500 connections are enough.
 # We give it the room dbus-broker's own system bus gets (within its hard limit).
 BUS_OPEN_FILES = 16384
-VERSION = "1.1.6"
+VERSION = "1.2.0"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 
@@ -120,7 +121,9 @@ CRITICAL = {c[:15] for c in (
     "plasma-xdg-desktop-portal", "kwin_killer_helper", "kded", "ibus-daemon", "fcitx5",
 )}
 
-frozen = {}        # scope name -> {"since": monotonic seconds, "reclaimed": bool}
+# scope name -> {"since": monotonic seconds, "reclaimed": bool, "checked": when a report
+# last checked it's still frozen, "reclaim_timer": GLib id of its move to swap, or 0}
+frozen = {}
 pending = {}       # scope name -> when it became fully hidden (waiting FREEZE_DELAY)
 recheck_armed = False
 grace = {}         # app id -> monotonic time its wake-up grace ends
@@ -132,7 +135,9 @@ last_windows = []
 last_current = ""
 protected = set()  # app groups found to contain a piece of the desktop: never frozen
 lock = threading.RLock()
-reclaim_queue = queue.Queue()   # frozen apps whose memory should move to swap now
+reclaim_jobs = []  # frozen apps whose memory should move to swap now, oldest first
+# The child process moving one app's memory to swap right now (see start_reclaim)
+reclaiming = {"pid": 0, "name": None, "since": None, "before": 0}
 
 desktops_now = []  # [[id, name], ...] in KWin's order
 tracked = {}       # window id -> {cls, title, desktops, all, floorp, removed_at, order}
@@ -264,9 +269,12 @@ def is_frozen(name):
 
 
 def set_frozen(name, on):
-    try:
-        with open(cg_path(name, "cgroup.freeze"), "w") as f:
-            f.write("1" if on else "0")
+    try:   # (plain system calls: this runs for every app on every desktop switch)
+        fd = os.open(cg_path(name, "cgroup.freeze"), os.O_WRONLY | os.O_TRUNC)
+        try:
+            os.write(fd, b"1" if on else b"0")
+        finally:
+            os.close(fd)
         return True
     except OSError as e:
         if e.errno != errno.ENOENT:  # ENOENT = app already exited
@@ -274,13 +282,34 @@ def set_frozen(name, on):
         return False
 
 
+def keep_frozen(name):
+    """Freeze a frozen app again if something else thawed it. Only reads when it's still
+    frozen (the usual case): see REASSERT_EVERY."""
+    try:
+        fd = os.open(cg_path(name, "cgroup.freeze"), os.O_RDONLY)
+        try:
+            state = os.read(fd, 8)
+        finally:
+            os.close(fd)
+    except OSError:
+        return                         # app gone: the next report thaws/forgets it
+    if not state.startswith(b"1"):
+        set_frozen(name, True)
+
+
+def unfreeze(name, reason=""):
+    """Thaw one of our frozen apps and forget it (call with the lock held)."""
+    stop_draining(name)
+    stop_reclaim(name)
+    set_frozen(name, False)
+    del frozen[name]
+    log(f"thaw   {name}" + (f"  ({reason})" if reason else ""))
+
+
 def thaw_ours(reason):
     with lock:
         for name in list(frozen):
-            stop_draining(name)
-            set_frozen(name, False)
-            del frozen[name]
-            log(f"thaw   {name}  ({reason})")
+            unfreeze(name, reason)
 
 
 def thaw_leftovers():
@@ -386,17 +415,17 @@ def apply(windows, scopes=None):
         target = {n for n in hidden - visible if app_id(n) not in grace}
         # Thaw first so the desktop you just switched to comes back instantly.
         for name in [n for n in frozen if n not in target]:
-            stop_draining(name)
-            set_frozen(name, False)
-            del frozen[name]
-            log(f"thaw   {name}")
+            unfreeze(name)
         for name in [n for n in pending if n not in target]:
             del pending[name]
         waiting = False
         for name in target:
-            if name in frozen:
-                if name not in draining:    # (unless it's reading its messages)
-                    set_frozen(name, True)  # re-assert in case something thawed it
+            state = frozen.get(name)
+            if state is not None:
+                # Still frozen? (unless it's reading its messages; see REASSERT_EVERY)
+                if name not in draining and now - state.get("checked", 0.0) >= REASSERT_EVERY:
+                    state["checked"] = now
+                    keep_frozen(name)
                 continue
             first = pending.setdefault(name, now)
             if now - first < FREEZE_DELAY:
@@ -411,7 +440,7 @@ def apply(windows, scopes=None):
                 log(f"skip   {name}  (contains {comp}, part of your desktop: never frozen)")
                 continue
             if set_frozen(name, True):
-                frozen[name] = {"since": now, "reclaimed": False}
+                frozen[name] = {"since": now, "reclaimed": False, "checked": now, "reclaim_timer": 0}
                 schedule_reclaim(name, now)
                 watch_bus()
                 log(f"freeze {name}")
@@ -477,32 +506,106 @@ def on_unit_new(unit_id, _path=None):
     GLib.timeout_add_seconds(GRACE + 1, reapply)  # re-freeze if it stayed hidden
 
 
-def reclaim(name):
-    before = cg_read_int(name, "memory.current")
-    done = 0
-    while done < before:
-        with lock:
-            if name not in frozen:  # you switched back: stop pushing it out
-                return
+def timer(seconds, fn, *args):
+    """A GLib timer. Whole seconds share their wakeups with the other whole-second
+    timers (fewer CPU wakeups); anything finer gets a precise timer."""
+    if seconds >= 1 and seconds == int(seconds):
+        return GLib.timeout_add_seconds(int(seconds), fn, *args)
+    return GLib.timeout_add(max(1, int(seconds * 1000)), fn, *args)
+
+
+def start_reclaim():
+    """Move the next waiting app's memory to swap (call with the lock held). A child
+    process does it at idle CPU priority: compressing gigabytes into zram then only uses
+    CPU time nothing else wants (a game keeps every cycle it asks for), the service stays
+    free to thaw anything at once, and switching back to the app stops it right away."""
+    while reclaim_jobs and not reclaiming["pid"]:
+        name = reclaim_jobs.pop(0)
+        state = frozen.get(name)
+        if not state or state["reclaimed"]:
+            continue
+        before = cg_read_int(name, "memory.current")
+        if before <= 0:                # app gone, or nothing in memory
+            continue
         try:
-            with open(cg_path(name, "memory.reclaim"), "w") as f:
-                f.write(str(CHUNK))
+            pid = spawn_reclaim(cg_path(name, "memory.reclaim"), before)
         except OSError as e:
-            if e.errno not in (errno.EAGAIN, errno.ENOENT):
-                log(f"[warn] reclaim {name}: {e}")
-            break  # EAGAIN = nothing more worth reclaiming
-        done += CHUNK
-    after = cg_read_int(name, "memory.current")
+            log(f"[warn] reclaim {name}: {e}")
+            continue
+        reclaiming.update(pid=pid, name=name, since=state["since"], before=before)
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, _reclaim_done)
+
+
+def spawn_reclaim(path, amount):
+    """Fork a child that asks the kernel to move `amount` bytes of an app's memory to
+    swap, at idle CPU priority. Its exit code is the error number (0 = all done)."""
+    with warnings.catch_warnings():    # (GLib's idle helper thread: nothing to share here)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        pid = os.fork()
+    if pid:
+        return pid
+    code = 1                           # the child: plain system calls only, then exit
+    try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)   # stopping the service stops it
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        try:                           # its name in top/htop while it runs
+            comm = os.open("/proc/self/comm", os.O_WRONLY)
+            os.write(comm, b"savestate-swap")
+            os.close(comm)
+        except OSError:
+            pass
+        try:
+            os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+        except (AttributeError, OSError):
+            os.nice(19)
+        fd = os.open(path, os.O_WRONLY)
+        os.write(fd, str(amount).encode())
+        code = 0
+    except OSError as e:
+        code = e.errno if e.errno and e.errno < 256 else 1
+    finally:
+        os._exit(code)
+
+
+def _reclaim_done(pid, status, *_):
     with lock:
-        if name in frozen:
-            frozen[name]["reclaimed"] = True
-    log(f"swap   {name}  {mib(before)} -> {mib(after)} in RAM")
+        if pid != reclaiming["pid"]:
+            return
+        name, since, before = reclaiming["name"], reclaiming["since"], reclaiming["before"]
+        reclaiming.update(pid=0, name=None, since=None, before=0)
+        state = frozen.get(name)
+        code = os.waitstatus_to_exitcode(status)
+        if state and state["since"] == since and code != errno.ENOENT:   # same freeze, app still there
+            if code not in (0, errno.EAGAIN):    # EAGAIN = nothing more worth moving
+                log(f"[warn] reclaim {name}: "
+                    + (os.strerror(code) if code > 0 else f"stopped by signal {-code}"))
+            state["reclaimed"] = True
+            log(f"swap   {name}  {mib(before)} -> {mib(cg_read_int(name, 'memory.current'))} in RAM")
+        start_reclaim()
+
+
+def stop_reclaim(name):
+    """The app is thawing: forget its planned move to swap, stop one in progress."""
+    state = frozen.get(name)
+    if state and state.get("reclaim_timer"):
+        GLib.source_remove(state["reclaim_timer"])
+        state["reclaim_timer"] = 0
+    if name in reclaim_jobs:
+        reclaim_jobs.remove(name)
+    if reclaiming["name"] == name and reclaiming["pid"]:
+        try:
+            os.kill(reclaiming["pid"], signal.SIGKILL)   # its exit is handled in _reclaim_done
+        except OSError:
+            pass
 
 
 def watch_bus():
     """Keep an eye on the message bus's queues while anything is frozen."""
     if BUS_CHECK_EVERY > 0 and not bus_watch["timer"]:
-        bus_watch["timer"] = GLib.timeout_add(int(BUS_CHECK_EVERY * 1000), check_bus)
+        bus_watch["timer"] = timer(BUS_CHECK_EVERY, check_bus)
+        # (a bus that can't show its queues: the first look comes BUS_BREATHE_EVERY
+        # seconds from now, not at once for apps frozen a moment ago)
+        bus_watch["last_breath"] = time.monotonic()
 
 
 def bus_backlog():
@@ -516,7 +619,7 @@ def bus_backlog():
         peers = stats["org.bus1.DBus.Debug.Stats.PeerAccounting"]
     except Exception:
         return None
-    uid = os.getuid()
+    uid = UID
     backlog = {}
     for peer in peers:            # (unique name, {"ProcessID": ..}, {"OutgoingBytes": ..})
         try:
@@ -576,13 +679,16 @@ def drain(name, why):
     bus_watch["drains"] += 1
     now = time.monotonic()
     if now - drain_logged.get(name, -1e9) >= 600:     # at most every 10 min per app
+        for n in [n for n, t in drain_logged.items() if now - t >= 600]:
+            del drain_logged[n]                         # (apps come and go: keep it small)
         drain_logged[name] = now
         log(f"drain  {name}  ({why})")
 
 
 def _end_drain(name):
     """Freeze it again once it has read its messages (or after BUS_DRAIN_MAX s)."""
-    seen = bus_backlog()          # a D-Bus call: not under the lock
+    # A D-Bus call (not under the lock), unless the bus can't show its queues anyway
+    seen = None if bus_watch["stats"] is False else bus_backlog()
     with lock:
         state = draining.get(name)
         if state is None:
@@ -668,29 +774,23 @@ def bus_health():
 
 
 def schedule_reclaim(name, since):
-    """Move a frozen app's memory to swap once it has stayed frozen RECLAIM_AFTER seconds."""
+    """Move a frozen app's memory to swap once it has stayed frozen RECLAIM_AFTER seconds
+    (thawing it cancels that: see stop_reclaim)."""
     if RECLAIM_AFTER > 0:
-        GLib.timeout_add_seconds(RECLAIM_AFTER, _queue_reclaim, name, since)
+        frozen[name]["reclaim_timer"] = GLib.timeout_add_seconds(
+            RECLAIM_AFTER, _queue_reclaim, name, since)
 
 
 def _queue_reclaim(name, since):
     with lock:
         state = frozen.get(name)
         # Still the same freeze (not thawed and frozen again meanwhile)?
-        if state and state["since"] == since and not state["reclaimed"]:
-            reclaim_queue.put(name)
+        if state and state["since"] == since:
+            state["reclaim_timer"] = 0
+            if not state["reclaimed"] and name not in reclaim_jobs:
+                reclaim_jobs.append(name)
+                start_reclaim()
     return GLib.SOURCE_REMOVE
-
-
-def reclaimer():
-    """Worker thread that moves memory to swap, one app at a time, at low priority
-    so it never competes with you. It sleeps until there is work: no polling."""
-    try:
-        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
-    except OSError:
-        pass
-    while True:
-        reclaim(reclaim_queue.get())
 
 
 def short(s, n=34):
@@ -1210,12 +1310,27 @@ def launch_missing_floorp():
             continue
         env = env or session_environment()
         try:
-            subprocess.Popen([FLOORP_LAUNCHER], env=dict(env, SAVESTATE_FLOORP_DESKTOP=str(n)),
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            spawn_detached([FLOORP_LAUNCHER], dict(env, SAVESTATE_FLOORP_DESKTOP=str(n)))
             log(f"restore {floorp_label(n)} (opened by the service)")
         except OSError as e:
             log(f"[warn] couldn't open {floorp_label(n)}: {e}")
+
+
+def spawn_detached(argv, env):
+    """Start a program in its own session with no input or output, and have GLib collect
+    its exit status whenever it ends (no zombie left behind for the rest of the login)."""
+    try:
+        pid = os.posix_spawnp(argv[0], argv, env, setsid=True,
+                              setsigdef=(signal.SIGPIPE, signal.SIGXFSZ),   # as Python set them
+                              file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                                            (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
+                                            (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)])
+    except NotImplementedError:        # a Python built without setsid there: the long way
+        import subprocess
+        return subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True).pid
+    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, lambda *_: None)
+    return pid
 
 
 def session_ending(on, why=""):
@@ -1430,6 +1545,7 @@ class SaveState(dbus.service.Object):
 def first_run():
     """Give a new user the default never-freeze list."""
     if not os.path.exists(EXCLUDE_FILE):
+        import shutil                  # (only ever needed here, once)
         try:
             os.makedirs(CONF_DIR, exist_ok=True)
             shutil.copyfile(os.path.join(DATA_DIR, "never-freeze.txt"), EXCLUDE_FILE)
@@ -1464,12 +1580,10 @@ def main():
     bus.add_signal_receiver(on_kwin_owner_changed, signal_name="NameOwnerChanged",
                             dbus_interface="org.freedesktop.DBus", arg0="org.kde.KWin")
     monitor = watch_session_end()  # noqa: F841 (keep the connection alive)
-    if RECLAIM_AFTER > 0:
-        threading.Thread(target=reclaimer, daemon=True).start()
     loop = GLib.MainLoop()
 
     def stop():
-        thaw_ours("shutting down")
+        thaw_ours("shutting down")    # (also stops a move to swap in progress)
         with lock:
             if session_end[0] is None:
                 session_end[0] = time.time()

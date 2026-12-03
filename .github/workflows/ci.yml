@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install linters and D-Bus
-        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck mandoc dbus dbus-broker python3-dbus python3-gi
+        run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck mandoc dbus dbus-broker python3-dbus python3-gi btrfs-progs
 
       - name: Daemon tests
         run: python3 tests/test_daemon.py
@@ -27,6 +27,13 @@ jobs:
 
       - name: Floorp launcher and setup tests
         run: tests/launcher.sh && tests/floorp_setup.sh
+
+      - name: Floorp profile copies on btrfs (reflinks, as on CachyOS)
+        run: |
+          truncate -s 512M "$RUNNER_TEMP/btrfs.img" && mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir -p /mnt/btrfs && sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/btrfs
+          sudo chown "$(id -u):$(id -g)" /mnt/btrfs
+          BTRFS_DIR=/mnt/btrfs tests/floorp_setup.sh
 
       - name: Python syntax
         run: python3 -m py_compile lib/desktop-savestate-daemon lib/savestate-floorp-setup

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.1.6
+VERSION=1.2.0
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -98,7 +98,7 @@ doctor() {
   if [[ -e "$HOME/.local/share/kwin/scripts/desktop-savestate" ]]; then
     bad "KWin script copy" "an old copy in ~/.local/share/kwin/scripts overrides the package's"
   fi
-  /usr/bin/python3 - <<'PYDOC' 2>/dev/null || bad "service report" "no answer (is it running?)"
+  /usr/bin/python3 -I - <<'PYDOC' 2>/dev/null || bad "service report" "no answer (is it running?)"
 import json, dbus
 r = json.loads(dbus.SessionBus().get_object("local.savestate", "/local/savestate")
                .Doctor(dbus_interface="local.savestate"))
@@ -199,7 +199,7 @@ migrate() {
         "$HOME/.local/bin/savestate-floorp-setup"
   echo "✓ old files removed"
   if [ -f "$CONF_DIR/floorp.conf" ]; then
-    /usr/bin/python3 "$LIBDIR/savestate-floorp-setup" --relink
+    /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup" --relink
   fi
   ensure_conf
   start_now
@@ -237,14 +237,14 @@ case "${1:-status}" in
     [ "$n" -eq 0 ] && echo "(nothing frozen right now)"
     ;;
   why)
-    /usr/bin/python3 -c '
+    /usr/bin/python3 -I -c '
 import dbus
 o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
 print(o.Explain(dbus_interface="local.savestate"))
 ' 2>/dev/null || echo "Can't reach the service. Check: systemctl --user status desktop-savestate"
     ;;
   layout)
-    /usr/bin/python3 -c '
+    /usr/bin/python3 -I -c '
 import dbus
 o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
 print(o.Layout(dbus_interface="local.savestate"))
@@ -279,7 +279,7 @@ print(o.Layout(dbus_interface="local.savestate"))
   start)
     ensure_conf
     if [ -f "$CONF_DIR/floorp.conf" ]; then     # per-desktop Floorp: keep its setup current
-      /usr/bin/python3 "$LIBDIR/savestate-floorp-setup" --relink
+      /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup" --relink
     fi
     start_now
     ;;
@@ -287,10 +287,10 @@ print(o.Layout(dbus_interface="local.savestate"))
     doctor
     ;;
   floorp-setup)
-    /usr/bin/python3 "$LIBDIR/savestate-floorp-setup"
+    /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup"
     ;;
   floorp-undo)
-    /usr/bin/python3 "$LIBDIR/savestate-floorp-setup" --undo
+    /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup" --undo
     ;;
   migrate)
     migrate
