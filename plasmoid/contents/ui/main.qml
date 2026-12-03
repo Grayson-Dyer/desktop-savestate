@@ -93,8 +93,9 @@ PlasmoidItem {
 
     readonly property bool onDesktop: Plasmoid.formFactor === PlasmaCore.Types.Planar
                                       || Plasmoid.formFactor === PlasmaCore.Types.MediaCenter
+    // (Plasma counts a widget on the desktop as always expanded: it shows its full view)
     Timer {
-        interval: root.expanded ? 2000 : 10000
+        interval: root.onDesktop ? 10000 : 2000
         repeat: true
         running: root.expanded || root.onDesktop
         triggeredOnStart: true

@@ -33,7 +33,11 @@ PYEOF
 
 : > "$T/place"
 PLACE_FILE=$T/place python3 tests/fake_service.py "$T/calls" & FS=$!
-KWIN_COMPOSE=Q kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --width 1024 --height 768 \
+# kwin_wayland asks for CAP_SYS_NICE (a file capability), which a container may not
+# grant: then the kernel refuses to run it at all, and a copy (without it) runs instead
+KWIN=$(command -v kwin_wayland)
+if ! "$KWIN" --version >/dev/null 2>&1; then cp "$KWIN" "$T/kwin_wayland"; KWIN=$T/kwin_wayland; fi
+KWIN_COMPOSE=Q "$KWIN" --virtual --no-lockscreen --no-global-shortcuts --width 1024 --height 768 \
   --socket wayland-savestate > "$T/kwin.log" 2>&1 & KW=$!
 for _ in $(seq 150); do kwin status org.kde.KWin >/dev/null 2>&1 && break; sleep 0.1; done
 ok 'kwin status org.kde.KWin >/dev/null 2>&1' "KWin starts (virtual screen)"
