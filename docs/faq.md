@@ -106,6 +106,17 @@ at login (System Settings → Session → Desktop Session → "On login, launch 
 open"), and check what will be restored with `savestate layout`. If windows still don't
 go back, run `savestate doctor`: its "restore at login" line says what happened.
 
+### My whole desktop went black after I'd left apps paused for a while
+
+Fixed in 1.1.5. A frozen app can't read the messages other programs send it over D-Bus,
+so they wait in the session's message bus. With dbus-broker (Arch's and CachyOS's
+default), all of your programs share one allowance there; after enough time, messages
+waiting for paused apps could fill it, and the bus then disconnected programs that were
+still working, KWin included, which ended the session (the screen goes black with a
+text cursor). Now, while anything is frozen, Desktop Save States watches the bus and lets
+a paused app read its messages when they pile up. `savestate doctor` shows this on its
+"message bus" line; `drain` lines in `savestate log` show when an app was let read.
+
 ### After login there were extra Floorp windows that belong to Desktop 1's Floorp
 
 Plasma's older session restore restarts every running Floorp at login, but Firefox-based

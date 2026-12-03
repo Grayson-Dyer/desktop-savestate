@@ -90,6 +90,13 @@ on the **outside world** sees the gap:
 - **Single-copy apps** (browsers, editors, settings): asking a frozen copy to open a new
   window would normally wait until you visit its desktop. Desktop Save States wakes it
   for a few seconds instead, so the window opens where you are.
+- **Messages from other programs** (D-Bus): a frozen program can't read them, so they wait
+  in the session's message bus. With dbus-broker (Arch's and CachyOS's default), all of
+  your programs share one allowance there, and if waiting messages filled it the bus would
+  start disconnecting programs that are still working, KWin included, which ends the
+  session. So Desktop Save States watches the bus and lets a frozen program with messages
+  piling up run for about a second to read them. A frozen game that gets no messages
+  stays fully paused.
 
 ## Programs made of several parts
 
@@ -179,6 +186,16 @@ the same way. Save important work as usual, or hibernate.
   low priority, and the move stops immediately if you switch back.
 - App launches are watched through systemd's `UnitNew` signal to wake a frozen copy of the
   same app.
+- While anything is frozen, the service reads the message bus's own figures every 15
+  seconds (`org.freedesktop.DBus.Debug.Stats.GetStats`, which dbus-broker answers for
+  your own session bus). A frozen app with more than 1 MiB or 16 files waiting for it
+  is thawed for a second, longer while more keep arriving (at most 10 seconds), then
+  frozen again. dbus-broker's per-user allowance on the session bus comes out at
+  276,447,232 bytes with the standard settings: its launcher multiplies the session
+  config's 100,000 connections by 1 GB, and the broker keeps the resulting 10^14 in a
+  32-bit number. Once it's used up, the broker disconnects whichever program next needs
+  room for a message. `tests/bus_watch.sh` reproduces that on a real dbus-broker and
+  checks that the watch prevents it.
 
 See [`man savestate`](../man/savestate.1) for every command and setting, and the
 [FAQ](faq.md) for specific situations.

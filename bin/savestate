@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.1.4
+VERSION=1.1.5
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -118,6 +118,16 @@ line(r["watch_logout"] or None, "logout detection", "watching KDE's session" if 
 line(r["watch_shutdown"] or None, "shutdown detection", "watching logind" if r["watch_shutdown"] else "not available")
 line(r["watch_launches"] or None, "relaunch wake-up", "on" if r["watch_launches"] else "off (no systemd user bus)")
 line(None if r["paused"] else True, "freezing", "PAUSED (savestate resume)" if r["paused"] else f"on, {r['frozen']} app(s) frozen")
+bus, n = r.get("bus_watch", "off"), r.get("bus_drains", 0)
+if bus == "queues":
+    line(True, "message bus", "watched while anything is frozen"
+         + (f" (frozen apps read their messages {n} time(s) so far)" if n else ""))
+elif bus == "timer":
+    line(True, "message bus", "can't see its queues: frozen apps read their messages every 2 min")
+elif bus == "not yet":
+    line(True, "message bus", "watched once something is frozen")
+else:
+    line(False, "message bus", "not watched (SAVESTATE_BUS_CHECK_EVERY=0): frozen apps can end your session")
 PYDOC
   mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
   case "${mode:-restorePreviousLogout}" in

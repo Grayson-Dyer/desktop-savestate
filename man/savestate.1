@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.1.4" "User Commands"
+.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.1.5" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -239,6 +239,17 @@ From the inside a frozen app notices nothing except that the clock jumped forwar
 Things that depend on the outside world see the gap: network peers may time out (online
 games, calls, remote sessions), timers fire late, and games see one very long frame.
 Freezing never changes what the app was doing, and the app does not crash.
+.PP
+A frozen app can't read messages other programs send it over D\-Bus, so they wait in the
+session's message bus. With dbus\-broker (Arch's and CachyOS's default) all of your
+programs share one allowance there, about 264 MiB with its usual settings; if waiting
+messages filled it, the bus would disconnect programs that are still working, KWin
+included, and your session would end. So while anything is frozen, the service looks at
+the bus's queues every 15 seconds and lets a frozen app with messages piling up run for
+about a second to read them (longer if more keep coming, at most 10 seconds). A frozen
+app that gets no messages, like most games, stays fully paused. On a bus that can't show
+its queues, every frozen app gets that second every 2 minutes. \fBsavestate doctor\fR
+shows this on its \(lqmessage bus\(rq line, and the log on its \fBdrain\fR lines.
 .SH GPU WORK AND LONG JOBS
 .IP \(bu 2
 GPU jobs (image generators such as Stable Diffusion, local language models, renders,

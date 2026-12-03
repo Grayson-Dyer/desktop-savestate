@@ -13,6 +13,8 @@ delay_timers = []
 save_timers = []
 reclaim_timers = []
 floorp_timers = []
+bus_timers = []
+refreeze_timers = []
 _timer_ids = {}
 def _add_timer(lst, f, *args):
     """Fake GLib timer: kept in a list the test can fire; returns an id like GLib."""
@@ -34,8 +36,9 @@ def _which(f):
             "_relaunch_floorp": floorp_timers}.get(f.__name__, timers)
 repo.GLib = types.SimpleNamespace(
     timeout_add_seconds=_add_seconds,
-    timeout_add=lambda ms, f, *a: _add_timer(delay_timers, f, *a),
-    idle_add=lambda f, *a: f(*a), source_remove=_remove_timer, SOURCE_REMOVE=False)
+    timeout_add=lambda ms, f, *a: _add_timer({"check_bus": bus_timers, "_end_drain": refreeze_timers}
+                                             .get(f.__name__, delay_timers), f, *a),
+    idle_add=lambda f, *a: f(*a), source_remove=_remove_timer, SOURCE_REMOVE=False, SOURCE_CONTINUE=True)
 for n,m in {"dbus":dbus,"dbus.lowlevel":dbus.lowlevel,"dbus.service":dbus.service,"dbus.mainloop":dbus.mainloop,"dbus.mainloop.glib":glibmod,"gi":gi,"gi.repository":repo}.items():
     sys.modules[n]=m
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
@@ -545,4 +548,88 @@ assert d.place(703, "floorp", "Docs — Ablaze Floorp", "{m2}", False) == "id3"
 # one remembered window left: any window of that app is it, title or not
 assert d.place(704, "floorp", "Ablaze Floorp", "{m3}", False) == "id2"
 print("placeholder titles OK")
+
+# --- 1.1.5: frozen apps read their D-Bus messages before they pile up ------------------
+# The bus's figures as dbus-broker gives them (GetStats: PeerAccounting, UserAccounting)
+for n in ("app-a-1.scope", "app-b-2.scope", "app-c-3.scope"): mk(n)
+pidmap.update({501: "app-a-1.scope", 505: "app-a-1.scope", 503: "app-b-2.scope", 506: "app-c-3.scope"})
+def stats(left=900, drained=False):
+    k = 0 if drained else 1
+    peers = [[":1.5", {"UnixUserID": UID, "ProcessID": 501}, {"OutgoingBytes": k * 3 << 20, "OutgoingFds": 0}],
+             [":1.9", {"UnixUserID": UID, "ProcessID": 505}, {"OutgoingBytes": k * 2 << 20, "OutgoingFds": 0}],
+             [":1.7", {"UnixUserID": UID, "ProcessID": 503}, {"OutgoingBytes": 0, "OutgoingFds": k * 20}],
+             [":1.6", {"UnixUserID": UID, "ProcessID": 506}, {"OutgoingBytes": k * 100 << 10, "OutgoingFds": 0}],
+             [":1.8", {"UnixUserID": UID + 1, "ProcessID": 501}, {"OutgoingBytes": 9 << 20}],
+             [":1.3", {"UnixUserID": UID, "ProcessID": 999}, {"OutgoingBytes": 0}]]
+    return {"org.bus1.DBus.Debug.Stats.PeerAccounting": peers,
+            "org.bus1.DBus.Debug.Stats.UserAccounting": [[UID, [["Bytes", left, 1000], ["Fds", 990, 1000]], {}]]}
+answer = [stats()]
+def bus_call(*a, **k):
+    if isinstance(answer[0], Exception): raise answer[0]
+    return answer[0]
+d.session_bus = types.SimpleNamespace(call_blocking=bus_call)
+assert d.bus_backlog() == ({"app-a-1.scope": (5 << 20, 0), "app-b-2.scope": (0, 20),
+                            "app-c-3.scope": (100 << 10, 0)}, False), "per app, your connections only"
+answer[0] = stats(left=400); assert d.bus_backlog()[1], "over half of your allowance used"
+answer[0] = RuntimeError("UnknownMethod"); assert d.bus_backlog() is None, "not dbus-broker"
+logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+def frozen_again():               # their second is up and they've read everything
+    was = answer[0]; answer[0] = stats(left=900, drained=True)
+    while refreeze_timers: refreeze_timers.pop()()
+    answer[0] = was
+for n in list(d.frozen): d.set_frozen(n, False)
+d.frozen.clear(); d.draining.clear(); d.pending.clear()
+for n in ("app-a-1.scope", "app-b-2.scope", "app-c-3.scope"):
+    d.set_frozen(n, True); d.frozen[n] = {"since": clock[0], "reclaimed": True}
+# watching starts with the first frozen app, once
+bus_timers.clear(); d.bus_watch["timer"] = 0
+d.watch_bus(); d.watch_bus(); assert len(bus_timers) == 1
+# only apps with messages piling up get to read them, for a moment
+answer[0] = stats(); drains = d.bus_watch["drains"]
+assert d.check_bus() is True and d.bus_watch["stats"] is True
+assert fz("app-a-1.scope") == "0" and fz("app-b-2.scope") == "0", "5 MiB / 20 files waiting: awake"
+assert fz("app-c-3.scope") == "1", "100 KiB waiting is nothing: stays frozen"
+assert set(d.draining) == {"app-a-1.scope", "app-b-2.scope"} and len(refreeze_timers) == 2
+assert d.bus_watch["drains"] == drains + 2 and any(l.startswith("drain  app-a-1.scope") for l in logs)
+d.check_bus(); assert len(refreeze_timers) == 2, "not twice while reading"
+# messages still coming in after its second: it reads on, for 10 seconds at most
+refreeze_timers[0]() is True or sys.exit("still reading: stays awake")
+assert "app-a-1.scope" in d.draining and fz("app-a-1.scope") == "0"
+clock[0] += 11
+assert refreeze_timers.pop(0)() is False and fz("app-a-1.scope") == "1", "frozen again after 10 s"
+d.check_bus(); assert "app-a-1.scope" in d.draining   # and next time round it reads again
+# KWin reports in the meantime: a reading app isn't frozen again early...
+upd("Desktop 1", [[501, False, "Desktop 2", "a", "A"], [503, False, "Desktop 2", "b", "B"],
+                  [506, False, "Desktop 2", "c", "C"]])
+assert fz("app-a-1.scope") == "0" and "app-a-1.scope" in d.draining
+frozen_again()
+assert fz("app-a-1.scope") == "1" and fz("app-b-2.scope") == "1" and not d.draining
+# ...and one you switch to while it reads just stays awake
+d.check_bus(); assert "app-a-1.scope" in d.draining
+upd("Desktop 2", [[501, True, "Desktop 2", "a", "A"]])
+assert "app-a-1.scope" not in d.frozen and "app-a-1.scope" not in d.draining
+frozen_again(); assert fz("app-a-1.scope") == "0", "its timer was cancelled: not frozen behind your back"
+upd("Desktop 1", [[501, False, "Desktop 2", "a", "A"], [503, False, "Desktop 2", "b", "B"],
+                  [506, False, "Desktop 2", "c", "C"]])
+d.frozen["app-a-1.scope"]["reclaimed"] = True
+# the log says so at most every 10 minutes per app
+logs.clear(); d.check_bus(); frozen_again()
+assert not any(l.startswith("drain  app-b-2.scope") for l in logs)
+# over half of your allowance used: every frozen app with anything waiting reads
+answer[0] = stats(left=400); d.check_bus()
+assert "app-c-3.scope" in d.draining
+frozen_again()
+# a bus that can't show its queues: every frozen app reads every 2 minutes instead
+answer[0] = RuntimeError("UnknownMethod"); d.bus_watch["last_breath"] = clock[0] - 200
+d.check_bus(); assert set(d.draining) == set(d.frozen) and d.bus_watch["stats"] is False
+frozen_again(); d.check_bus(); assert not d.draining, "not again within 2 minutes"
+clock[0] += 121; d.check_bus(); assert set(d.draining) == set(d.frozen)
+frozen_again()
+assert d.bus_watch_state() == "timer"
+# nothing frozen: the watch stops
+for n in list(d.frozen): d.set_frozen(n, False)
+d.frozen.clear(); d.bus_watch["timer"] = 7
+assert d.check_bus() is False and d.bus_watch["timer"] == 0
+d.log = _log
+print("message bus watch OK")
 print("daemon tests OK")

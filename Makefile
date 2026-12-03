@@ -32,6 +32,8 @@ test:
 	tests/floorp_setup.sh
 	@if command -v node >/dev/null; then node tests/sim_kwin.js; else echo "(node not installed: skipped KWin script simulation)"; fi
 
-# The real service on a private D-Bus session (needs python-dbus, python-gobject, dbus)
+# The real service on private D-Bus sessions (needs python-dbus, python-gobject, dbus;
+# the frozen-apps test also needs dbus-broker and skips without it)
 integration:
 	dbus-run-session -- tests/integration.sh
+	tests/bus_watch.sh

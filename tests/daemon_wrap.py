@@ -1,8 +1,11 @@
-"""Runs the real service (real dbus-python + GLib main loop) for tests/integration.sh,
-faking only which app group each pid belongs to (FAKE_SCOPES, a JSON object) and,
-with FAKE_KWIN_AGE_ADD, how long ago KWin (the login) started."""
+"""Runs the real service (real dbus-python + GLib main loop) for the tests, faking
+only which app group each pid belongs to (FAKE_SCOPES, a JSON object); with
+FAKE_KWIN_AGE_ADD, how long ago KWin (the login) started; and with FAKE_FREEZE_STOPS,
+freezing also stops the group's processes (SIGSTOP/SIGCONT), so a frozen test client
+really stops reading its messages, where cgroups can't be frozen."""
 import json
 import os
+import signal
 import sys
 import types
 
@@ -18,4 +21,15 @@ if extra and hasattr(d, "kwin_identity"):
         key, age = real_identity()
         return key, None if age is None else age + extra
     d.kwin_identity = older_kwin
+if os.environ.get("FAKE_FREEZE_STOPS"):
+    real_set_frozen = d.set_frozen
+    def set_frozen_and_stop(name, on):
+        for pid, scope in pids.items():
+            if scope == name:
+                try:
+                    os.kill(pid, signal.SIGSTOP if on else signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+        return real_set_frozen(name, on)
+    d.set_frozen = set_frozen_and_stop
 d.main()

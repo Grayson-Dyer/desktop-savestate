@@ -6,6 +6,26 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-02
+
+### Fixed
+- **Leaving apps paused for a long time could end your whole session.** A frozen app
+  can't read its D-Bus messages, so they pile up in the session's message bus. With
+  dbus-broker (Arch's and CachyOS's default), all of a user's programs share one
+  allowance there, about 264 MiB with its usual settings; once messages for paused apps
+  filled it, the bus disconnected programs that were still working, KWin included, and
+  the desktop went black. While anything is frozen, the service now looks at the bus's
+  queues every 15 seconds and lets a frozen app with messages piling up run for about a
+  second to read them (longer while more keep coming, at most 10 seconds). A paused app
+  that gets no messages, like most games, stays fully paused. On a bus that can't show
+  its queues, every frozen app gets that second every 2 minutes.
+
+### Added
+- `savestate doctor` shows the message-bus watch, and the log a `drain` line when a
+  frozen app is let read its messages.
+- A test on a real dbus-broker (`tests/bus_watch.sh`, run in CI): with the watch off it
+  reproduces the disconnects; with it on, a flood well past the allowance drops nobody.
+
 ## [1.1.4] - 2026-12-02
 
 ### Fixed
@@ -150,7 +170,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.5
 [1.1.4]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.4
 [1.1.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.3
 [1.1.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.2

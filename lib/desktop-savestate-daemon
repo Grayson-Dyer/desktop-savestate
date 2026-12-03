@@ -62,7 +62,19 @@ GRACE = 8          # seconds a relaunched app stays awake to open its new window
 # so it can finish closing menus/popups/fullscreen transitions (thawing is instant).
 FREEZE_DELAY = float(os.environ.get("SAVESTATE_FREEZE_DELAY", "2"))
 CHUNK = 256 << 20  # reclaim in 256 MiB steps so a thaw can interrupt it
-VERSION = "1.1.4"
+# A frozen app can't read its D-Bus messages, so they queue up in the message bus.
+# All of your programs share one allowance there (about 264 MiB with dbus-broker's
+# usual settings), and once it's used up dbus-broker disconnects programs that are
+# still working, KWin included, which ends the session. So while anything is frozen
+# we look at the bus's queues and let an app with messages piling up run for a
+# moment to read them.
+BUS_CHECK_EVERY = float(os.environ.get("SAVESTATE_BUS_CHECK_EVERY", "15"))  # seconds
+BUS_DRAIN_ABOVE = 1 << 20   # bytes waiting for one app before it gets to read them
+BUS_DRAIN_FDS = 16          # files waiting for one app (the bus holds them open)
+BUS_DRAIN_FOR = 1000        # ms the app runs to read them, again while more keep coming,
+BUS_DRAIN_MAX = 10          # but at most this many seconds in a row
+BUS_BREATHE_EVERY = 120     # if the bus can't show its queues: every frozen app reads this often
+VERSION = "1.1.5"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 
@@ -130,6 +142,11 @@ restore = {"until": 0.0, "pool": [], "saved_desktops": [], "floorp": [],
 # is set whenever org.kde.KWin changes hands (a new KWin = you logged in again).
 kwin = {"key": None, "recheck": True}
 floorp_timer = {"id": 0}   # pending reopening of the remembered Floorp profiles
+# Message bus watch (see BUS_*): its timer, whether the bus shows its queues (None =
+# not looked yet), when every frozen app last got to read, and how often apps did.
+bus_watch = {"timer": 0, "stats": None, "last_breath": 0.0, "drains": 0}
+draining = {}      # scope name -> {"timer", "since"} while it's awake to read its messages
+drain_logged = {}  # scope name -> monotonic time of its last "drain" line in the log
 last_report = [0.0]    # wall-clock time of KWin's last report
 # For `savestate doctor`
 report = {"kwin_script": "not heard from yet", "restore": "waiting for KWin",
@@ -254,6 +271,7 @@ def set_frozen(name, on):
 def thaw_ours(reason):
     with lock:
         for name in list(frozen):
+            stop_draining(name)
             set_frozen(name, False)
             del frozen[name]
             log(f"thaw   {name}  ({reason})")
@@ -362,6 +380,7 @@ def apply(windows, scopes=None):
         target = {n for n in hidden - visible if app_id(n) not in grace}
         # Thaw first so the desktop you just switched to comes back instantly.
         for name in [n for n in frozen if n not in target]:
+            stop_draining(name)
             set_frozen(name, False)
             del frozen[name]
             log(f"thaw   {name}")
@@ -370,7 +389,8 @@ def apply(windows, scopes=None):
         waiting = False
         for name in target:
             if name in frozen:
-                set_frozen(name, True)  # re-assert in case something thawed it
+                if name not in draining:    # (unless it's reading its messages)
+                    set_frozen(name, True)  # re-assert in case something thawed it
                 continue
             first = pending.setdefault(name, now)
             if now - first < FREEZE_DELAY:
@@ -387,6 +407,7 @@ def apply(windows, scopes=None):
             if set_frozen(name, True):
                 frozen[name] = {"since": now, "reclaimed": False}
                 schedule_reclaim(name, now)
+                watch_bus()
                 log(f"freeze {name}")
         if waiting:
             arm_recheck()
@@ -470,6 +491,110 @@ def reclaim(name):
         if name in frozen:
             frozen[name]["reclaimed"] = True
     log(f"swap   {name}  {mib(before)} -> {mib(after)} in RAM")
+
+
+def watch_bus():
+    """Keep an eye on the message bus's queues while anything is frozen."""
+    if BUS_CHECK_EVERY > 0 and not bus_watch["timer"]:
+        bus_watch["timer"] = GLib.timeout_add(int(BUS_CHECK_EVERY * 1000), check_bus)
+
+
+def bus_backlog():
+    """What the message bus is holding for each app: ({scope: (bytes, files)}, whether
+    more than half of your allowance there is used), or None if the bus can't tell
+    (only dbus-broker reports it)."""
+    try:
+        stats = session_bus.call_blocking(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Debug.Stats",
+            "GetStats", "", (), timeout=3)
+        peers = stats["org.bus1.DBus.Debug.Stats.PeerAccounting"]
+    except Exception:
+        return None
+    uid = os.getuid()
+    backlog = {}
+    for peer in peers:            # (unique name, {"ProcessID": ..}, {"OutgoingBytes": ..})
+        try:
+            ident, acct = peer[1], peer[2]
+            if int(ident.get("UnixUserID", -1)) != uid:
+                continue
+            queued, files = int(acct.get("OutgoingBytes", 0)), int(acct.get("OutgoingFds", 0))
+            if queued < (64 << 10) and not files:
+                continue          # nearly every connection: nothing worth looking up
+            name = scope_of(int(ident.get("ProcessID", 0)))
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            continue
+        if name:
+            b, f = backlog.get(name, (0, 0))
+            backlog[name] = (b + queued, f + files)
+    low = False
+    for user in stats.get("org.bus1.DBus.Debug.Stats.UserAccounting", []):
+        try:                      # (uid, [(resource, left, total), ...], usage)
+            if int(user[0]) == uid:
+                low = any(int(total) > 0 and int(left) < int(total) // 2
+                          for _res, left, total in user[1])
+        except (IndexError, TypeError, ValueError):
+            pass
+    return backlog, low
+
+
+def check_bus():
+    """Let frozen apps read the messages piling up for them (see BUS_*)."""
+    with lock:
+        if not frozen:
+            bus_watch["timer"] = 0
+            return GLib.SOURCE_REMOVE
+    seen = bus_backlog()          # a D-Bus call: not under the lock
+    with lock:
+        bus_watch["stats"] = seen is not None
+        if seen is None:          # can't see the queues: every frozen app reads now and then
+            if time.monotonic() - bus_watch["last_breath"] >= BUS_BREATHE_EVERY:
+                bus_watch["last_breath"] = time.monotonic()
+                for name in [n for n in frozen if n not in draining]:
+                    drain(name, "its regular look at its messages")
+            return GLib.SOURCE_CONTINUE
+        backlog, low = seen
+        for name, (queued, files) in backlog.items():
+            if name in frozen and name not in draining and (
+                    low or queued > BUS_DRAIN_ABOVE or files > BUS_DRAIN_FDS):
+                drain(name, f"{mib(queued)} of messages waiting"
+                            + (f", {files} files" if files else ""))
+    return GLib.SOURCE_CONTINUE
+
+
+def drain(name, why):
+    """Let a frozen app run for a moment so it reads what's waiting for it."""
+    if not set_frozen(name, False):
+        return
+    draining[name] = {"timer": GLib.timeout_add(BUS_DRAIN_FOR, _end_drain, name),
+                      "since": time.monotonic()}
+    bus_watch["drains"] += 1
+    now = time.monotonic()
+    if now - drain_logged.get(name, -1e9) >= 600:     # at most every 10 min per app
+        drain_logged[name] = now
+        log(f"drain  {name}  ({why})")
+
+
+def _end_drain(name):
+    """Freeze it again once it has read its messages (or after BUS_DRAIN_MAX s)."""
+    seen = bus_backlog()          # a D-Bus call: not under the lock
+    with lock:
+        state = draining.get(name)
+        if state is None:
+            return GLib.SOURCE_REMOVE
+        queued, files = seen[0].get(name, (0, 0)) if seen else (0, 0)
+        if ((queued > BUS_DRAIN_ABOVE or files > BUS_DRAIN_FDS)
+                and time.monotonic() - state["since"] < BUS_DRAIN_MAX):
+            return GLib.SOURCE_CONTINUE      # still reading: another BUS_DRAIN_FOR ms
+        del draining[name]
+        if name in frozen:
+            set_frozen(name, True)
+    return GLib.SOURCE_REMOVE
+
+
+def stop_draining(name):
+    state = draining.pop(name, None)
+    if state:
+        GLib.source_remove(state["timer"])
 
 
 def schedule_reclaim(name, since):
@@ -694,7 +819,7 @@ def start_fresh_session():
         session_end[0] = last_report[0] or time.time()
     save_layout()
     thaw_ours("new login")
-    for state in (pending, kept, protected, grace, tracked):
+    for state in (pending, kept, protected, grace, tracked, drain_logged):
         state.clear()
     desktops_now[:] = []
     ending["until"] = 0.0
@@ -1129,7 +1254,16 @@ def doctor_report():
             "saved_windows": saved, "restore": status, "restore_on": RESTORE,
             "watch_launches": report["watch_launches"], "watch_logout": report["watch_logout"],
             "watch_shutdown": report["watch_shutdown"], "frozen": len(frozen),
-            "paused": os.path.exists(PAUSE_FILE)})
+            "paused": os.path.exists(PAUSE_FILE),
+            "bus_watch": bus_watch_state(), "bus_drains": bus_watch["drains"]})
+
+
+def bus_watch_state():
+    """For doctor: off, "not yet" (nothing frozen so far), "queues" (the bus shows
+    them) or "timer" (it doesn't: frozen apps read their messages regularly)."""
+    if BUS_CHECK_EVERY <= 0:
+        return "off"
+    return {None: "not yet", True: "queues", False: "timer"}[bus_watch["stats"]]
 
 
 def layout_text():
