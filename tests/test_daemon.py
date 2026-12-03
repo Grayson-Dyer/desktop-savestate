@@ -15,6 +15,7 @@ reclaim_timers = []
 floorp_timers = []
 bus_timers = []
 refreeze_timers = []
+mem_timers = []
 _timer_ids = {}
 def _add_timer(lst, f, *args):
     """Fake GLib timer: kept in a list the test can fire; returns an id like GLib."""
@@ -32,8 +33,12 @@ def _add_seconds(s, f, *a):
     timer_secs[f.__name__] = s
     return _add_timer(_which(f), f, *a)
 def _which(f):
-    return {"_save_now": save_timers, "_queue_reclaim": reclaim_timers,
+    return {"_save_now": save_timers, "_queue_reclaim": reclaim_timers, "check_memory": mem_timers,
             "_relaunch_floorp": floorp_timers, "check_bus": bus_timers}.get(f.__name__, timers)
+def _add_ms(ms, f, *a):
+    timer_secs[f.__name__] = ms / 1000
+    return _add_timer({"check_bus": bus_timers, "_end_drain": refreeze_timers, "check_memory": mem_timers,
+                       "_queue_reclaim": reclaim_timers}.get(f.__name__, delay_timers), f, *a)
 child_watches = []   # (pid, callback, args): processes the service asked GLib to watch
 def finish_children():
     """Wait for the processes the service started and report their ends, as GLib would."""
@@ -42,8 +47,7 @@ def finish_children():
         f(pid, os.waitpid(pid, 0)[1], *a)
 repo.GLib = types.SimpleNamespace(
     timeout_add_seconds=_add_seconds,
-    timeout_add=lambda ms, f, *a: _add_timer({"check_bus": bus_timers, "_end_drain": refreeze_timers}
-                                             .get(f.__name__, delay_timers), f, *a),
+    timeout_add=_add_ms,
     idle_add=lambda f, *a: f(*a), source_remove=_remove_timer, SOURCE_REMOVE=False, SOURCE_CONTINUE=True,
     PRIORITY_DEFAULT=0, child_watch_add=lambda prio, pid, f, *a: child_watches.append((pid, f, a)) or len(child_watches))
 for n,m in {"dbus":dbus,"dbus.lowlevel":dbus.lowlevel,"dbus.service":dbus.service,"dbus.mainloop":dbus.mainloop,"dbus.mainloop.glib":glibmod,"gi":gi,"gi.repository":repo}.items():
@@ -52,6 +56,9 @@ tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["H
 d = types.ModuleType("d"); exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), d.__dict__)
 UID = os.getuid()
 d.FREEZE_DELAY = 0   # most tests: freeze immediately; the delay is tested at the end
+# The older tests: frozen apps move to swap 2 minutes after freezing, one at a time
+# (moving them only when RAM runs low, the default since 1.3, is tested at the end)
+d.SWAP_WHEN = "frozen"; d.SWAP_JOBS = 1
 
 # app ids from the user's real unit names
 for name, want in [("app-com.microsoft.VSCode-115891.scope","com.microsoft.vscode"),
@@ -128,7 +135,7 @@ open(os.path.join(tmp,"app-vesktop-3.scope","cgroup.freeze"),"w").write("1"); d.
 upd("Desktop 1", [[101, False, "Desktop 2", "floorp", "y"]])
 while reclaim_timers: reclaim_timers.pop(0)()      # its time is up: moved to swap by a child process
 finish_children()
-assert d.frozen["app-floorp-1.scope"]["reclaimed"] and not d.reclaiming["pid"]
+assert d.frozen["app-floorp-1.scope"]["reclaimed"] and not d.swap_pids and not d.swaps
 assert open(os.path.join(tmp, "app-floorp-1.scope", "memory.reclaim")).read() == str(600 << 20), "all of it, in one go"
 
 # --- v4 safety guards ---
@@ -187,7 +194,7 @@ print("keep toggle OK", notes[:2])
 clock = [1000.0]
 wall = [1_000_000.0]
 d.time = types.SimpleNamespace(monotonic=lambda: clock[0], time=lambda: wall[0], sleep=lambda s: None)
-d.FREEZE_DELAY = 2.0; d.recheck_armed = False
+d.FREEZE_DELAY = 2.0; d.recheck.update(id=0, due=0.0)
 for n in d.frozen: d.set_frozen(n, False)
 d.frozen.clear(); d.pending.clear(); delay_timers.clear()
 W_hidden = [[101, False, "Desktop 1", "floorp", "x", "normal", False]]
@@ -199,7 +206,7 @@ clock[0] += 2.5; delay_timers.pop()()
 assert fz("app-floorp-1.scope") == "1", "frozen after the delay"
 # quick flick away and back within the delay -> never frozen
 for n in list(d.frozen): d.set_frozen(n, False)
-d.frozen.clear(); d.pending.clear(); delay_timers.clear(); d.recheck_armed = False
+d.frozen.clear(); d.pending.clear(); delay_timers.clear(); d.recheck.update(id=0, due=0.0)
 upd("Desktop 2", W_hidden); clock[0] += 0.5
 upd("Desktop 1", [[101, True, "Desktop 1", "floorp", "x", "normal", False]])
 clock[0] += 3; delay_timers.pop()()
@@ -380,8 +387,8 @@ go("id1"); assert fz("app-code-9.scope") == "1" and len(reclaim_timers) == 1
 first = reclaim_timers.pop()
 clock[0] += 1; go("id2"); clock[0] += 1; go("id1")   # thawed, frozen again
 assert len(reclaim_timers) == 1
-first(); assert not d.reclaim_jobs and not d.reclaiming["pid"], "timer from an earlier freeze does nothing"
-reclaim_timers.pop()(); assert d.reclaiming["name"] == "app-code-9.scope"
+first(); assert not d.swap_queue and not d.swap_pids, "timer from an earlier freeze does nothing"
+reclaim_timers.pop()(); assert list(d.swaps) == ["app-code-9.scope"]
 finish_children(); assert d.frozen["app-code-9.scope"]["reclaimed"]
 d.RECLAIM_AFTER = 0; clock[0] += 1; go("id2"); go("id1")
 assert reclaim_timers == [], "swap turned off: no timers"
@@ -466,7 +473,9 @@ assert any(e["cls"] == "code" and e["desktops"] == ["id2"] for e in d.restore["p
 d.report["kwin_script"] = "?"
 upd2("Desktop 1", [[501, False, "Desktop 2", "code", "a", "normal", False]])
 assert d.report["kwin_script"].startswith("OLD")
-upd2("Desktop 1", on("id1", W3)); assert d.report["kwin_script"].startswith("current")
+upd2("Desktop 1", on("id1", W3)); assert d.report["kwin_script"].startswith("from before 1.3")
+d.SaveState().Update(json.dumps({"script": 3, "current": "Desktop 1", "desktops": DESKS, "windows": on("id1", W3)}))
+assert d.report["kwin_script"] == "current"
 # the doctor report
 rep_ = json.loads(d.doctor_report())
 for k in ("version", "kwin_script", "remembering", "saved_windows", "restore", "watch_logout", "frozen"):
@@ -707,8 +716,8 @@ fifo = os.path.join(tmp, "app-big-1.scope", "memory.reclaim"); os.remove(fifo); 
 upd3(big(True, True)); reclaim_timers.clear()
 upd3(big(False, True)); upd3(big(False, False))       # app-big-1 frozen first, then app-big-2
 while reclaim_timers: reclaim_timers.pop(0)()
-assert d.reclaiming["name"] == "app-big-1.scope" and d.reclaim_jobs == ["app-big-2.scope"], "one at a time"
-child = d.reclaiming["pid"]
+assert list(d.swaps) == ["app-big-1.scope"] and d.swap_queue == ["app-big-2.scope"], "one at a time"
+child = next(iter(d.swaps["app-big-1.scope"]["pids"]))
 for _ in range(200):
     if os.sched_getscheduler(child) == os.SCHED_IDLE: break
     _t.sleep(0.01)
@@ -717,7 +726,7 @@ assert open(f"/proc/{child}/comm").read().strip() == "savestate-swap", "named fo
 # you switch back to it: its move stops at once (the child is ended), the next app's starts
 upd3(big(True, False)); assert "app-big-1.scope" not in d.frozen and fz("app-big-1.scope") == "0"
 finish_children()
-assert d.frozen["app-big-2.scope"]["reclaimed"] and not d.reclaiming["pid"] and not d.reclaim_jobs
+assert d.frozen["app-big-2.scope"]["reclaimed"] and not d.swap_pids and not d.swap_queue
 assert [l for l in logs if l.startswith("swap")] == ["swap   app-big-2.scope  600 MiB -> 600 MiB in RAM"], logs
 # an app gone in the meantime: nothing to report
 os.remove(fifo); upd3(big(False, False)); logs.clear()
@@ -762,4 +771,145 @@ d.bus_peak.update(n=0, at=0.0, top=[], logged=0)
 assert json.loads(d.doctor_report())["bus_peak"] is None
 d.log = _log
 print("kept layout and crowded bus OK")
+
+# --- 1.3: which way frozen apps move to swap (settings, and settings from before 1.3) -----
+for env, reclaim, want in [({}, 120, "low-ram"), ({}, 0, "never"), ({}, 300, "frozen"),
+                           ({"SAVESTATE_SWAP_WHEN": "frozen"}, 120, "frozen"),
+                           ({"SAVESTATE_SWAP_WHEN": "never"}, 300, "never"),
+                           ({"SAVESTATE_SWAP_WHEN": " Low-RAM "}, 0, "low-ram"),
+                           ({"SAVESTATE_SWAP_WHEN": "sometimes"}, 0, "never")]:
+    os.environ.pop("SAVESTATE_SWAP_WHEN", None); os.environ.update(env); d.RECLAIM_AFTER = reclaim
+    assert d._swap_when() == want, (env, reclaim, d._swap_when())
+os.environ.pop("SAVESTATE_SWAP_WHEN", None); d.RECLAIM_AFTER = 120
+for val, want in [("30", 30.0), ("30%", 30.0), (" 12.5 ", 12.5), ("150", 90.0), ("-3", 0.0), ("lots", 25.0)]:
+    os.environ["SAVESTATE_KEEP_FREE"] = val
+    assert d._percent("SAVESTATE_KEEP_FREE", "25") == want, (val, d._percent("SAVESTATE_KEEP_FREE", "25"))
+os.environ.pop("SAVESTATE_KEEP_FREE")
+
+# --- 1.3: per-app rules (rules.txt) --------------------------------------------------------
+logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+got = d.parse_rules("# a comment\n\nCode keep-in-ram freeze-after=5m  # VS Code\nvesktop freeze-after=90\n"
+                    "floorp swap-first swap-after=1.5h\nbad keep-in-rm swap-after=soon\nother never-swap\nlonely\n")
+assert got == [("code", {"keep-in-ram": True, "freeze-after": 300.0}), ("vesktop", {"freeze-after": 90.0}),
+               ("floorp", {"swap-first": True, "swap-after": 5400.0}), ("other", {"keep-in-ram": True})], got
+assert sum("isn't a setting" in l for l in logs) == 2 and any('line 6: "keep-in-rm"' in l for l in logs), logs
+assert d.duration("2h") == 7200 and d.duration("45") == 45 and d.duration("x") is None and d.duration("") is None
+os.makedirs(d.CONF_DIR, exist_ok=True)
+_real_open(d.RULES_FILE, "w").write("floorp swap-after=10m\nfloorp-desktop-2 keep-in-ram freeze-after=1m\nfloorp freeze-after=20s\n")
+assert d.app_rules("app-floorp-desktop-2-abc.scope") == {"swap-after": 600.0, "keep-in-ram": True, "freeze-after": 20.0}, \
+    "every matching line counts, later ones win"
+assert d.app_rules("app-floorp-xyz.scope") == {"swap-after": 600.0, "freeze-after": 20.0}
+assert d.app_rules("app-code-1.scope") == {}
+_time.sleep(0.02); _real_open(d.RULES_FILE, "w").write("floorp swap-after=99m\n")
+assert d.app_rules("app-floorp-xyz.scope") == {"swap-after": 5940.0}, "an edit is picked up"
+os.remove(d.RULES_FILE); assert d.rules() == [], "no file: no rules"
+
+# --- 1.3: frozen apps move to swap only when RAM runs low ----------------------------------
+for n in list(d.frozen): d.unfreeze(n)
+d.pending.clear(); d.kept.clear(); d.protected.clear(); d.grace.clear(); d.draining.clear()
+mem_timers.clear(); reclaim_timers.clear(); child_watches.clear(); delay_timers.clear(); d.recheck.update(id=0, due=0.0)
+GiB = 1 << 30
+d.SWAP_WHEN = "low-ram"; d.SWAP_JOBS = 4; d.MEM_TOTAL = 32 * GiB; d.KEEP_FREE = 25.0; d.GAME_KEEP_FREE = 50.0
+free = [20 * GiB]; d.meminfo = lambda field=b"MemAvailable:": free[0]
+d.memwatch.update(timer=0, due=0.0, game=False, low=False)
+sizes = {"app-huge-1.scope": 3 * GiB, "app-mid-2.scope": 1 * GiB, "app-tiny-3.scope": 200 << 20,
+         "app-keeper-4.scope": 2 * GiB, "app-first-5.scope": 100 << 20}
+for i, (n, size) in enumerate(sizes.items()):
+    mk(n); _real_open(os.path.join(tmp, n, "memory.current"), "w").write(str(size)); pidmap[800 + i] = n
+_real_open(d.RULES_FILE, "w").write("keeper keep-in-ram\nfirst swap-first\n")
+BIGW = [[800 + i, False, "Desktop 2", n.split("-")[1], "t", "normal", False, ["d2"], "{b%d}" % i]
+        for i, n in enumerate(sizes)]
+def upd4(wins): d.SaveState().Update(json.dumps({"current": "Desktop 1", "windows": wins}))
+upd4(BIGW)
+assert all(fz(n) == "1" for n in sizes) and reclaim_timers == [], "low-ram: no timer moves anything by itself"
+assert len(mem_timers) == 1 and timer_secs["check_memory"] == 10, "free RAM looked at once they could move"
+# plenty of RAM: nothing moves; looked at again sooner the closer free RAM is to the line
+clock[0] += 10; mem_timers.pop()()
+assert not d.swaps and not child_watches and timer_secs["check_memory"] == 6, timer_secs   # (20 - 8) GiB at 2 GiB/s
+free[0] = 9 * GiB; mem_timers.pop()()
+assert not d.swaps and timer_secs["check_memory"] == 1
+# RAM runs low: swap-first apps go first, then the biggest, which gets every free process
+# (sharing its work); keep-in-ram never moves
+amounts = []; _spawn = d.spawn_reclaim
+d.spawn_reclaim = lambda path, amount: amounts.append((path.split("/")[-2], amount)) or _spawn(path, amount)
+free[0] = 6 * GiB; logs.clear(); mem_timers.pop()()
+assert any(l.startswith("low RAM: 6.0 GiB free, keeping 8.0 GiB free: moving") for l in logs), logs
+assert set(d.swaps) == {"app-first-5.scope", "app-huge-1.scope"} and len(d.swap_pids) == 4, d.swaps
+assert [a for n, a in amounts if n == "app-first-5.scope"] == [100 << 20], "a small app: one process"
+assert sorted(a for n, a in amounts if n == "app-huge-1.scope") == [GiB] * 3, "3 GiB shared by 3 processes"
+finish_children()
+assert d.frozen["app-huge-1.scope"]["reclaimed"] and d.frozen["app-first-5.scope"]["reclaimed"]
+assert sum(l.startswith("swap   app-huge-1.scope  3072 MiB") for l in logs) == 1, "one line for the app"
+assert len(mem_timers) == 1 and timer_secs["check_memory"] == 1, "looked at every second while RAM is low"
+mem_timers.pop()()
+assert list(d.swaps) == ["app-mid-2.scope"] and len(d.swap_pids) == 4, "the next biggest"
+finish_children()
+free[0] = 9.7 * GiB; mem_timers.pop()()          # above the line + 5% of RAM: enough
+assert not d.swaps and not d.frozen["app-tiny-3.scope"]["reclaimed"] and not d.memwatch["low"]
+assert not d.frozen["app-keeper-4.scope"]["reclaimed"] and "app-keeper-4.scope" not in [n for n, _ in amounts]
+# a fullscreen window on screen (a game): more is kept free, and it's looked at right away
+logs.clear()
+upd4(BIGW + [[900, True, "Desktop 1", "game", "Game", "normal", True, ["d1"], "{g}"]])
+assert d.memwatch["game"] and len(mem_timers) == 1 and timer_secs["check_memory"] == 0.001
+mem_timers.pop()()
+assert any("keeping 16.0 GiB free while a fullscreen window is on screen" in l for l in logs), logs
+assert list(d.swaps) == ["app-tiny-3.scope"]
+finish_children()
+mem_timers.pop()()
+assert mem_timers == [], "nothing left that could move: no more looking"
+upd4(BIGW); assert not d.memwatch["game"], "the game is gone"
+# switching back while it's moving: every process moving it stops at once
+upd4([[w[0], True] + w[2:] for w in BIGW]); assert not d.frozen
+fifo = os.path.join(tmp, "app-huge-1.scope", "memory.reclaim"); os.remove(fifo); os.mkfifo(fifo)
+free[0] = 2 * GiB; upd4([BIGW[0]]); clock[0] += 11
+mem_timers.clear(); d.memwatch.update(timer=0, low=False); logs.clear(); d.check_memory()
+assert list(d.swaps) == ["app-huge-1.scope"] and len(d.swap_pids) == 4
+upd4([[800, True] + BIGW[0][2:]])
+finish_children()                                  # (would hang if any were still waiting)
+assert not d.swaps and not d.swap_pids and not d.frozen and not [l for l in logs if l.startswith("swap")]
+os.remove(fifo); _real_open(fifo, "w").write("")
+d.spawn_reclaim = _spawn
+# swap-after: by time, however much RAM is free; keep-in-ram wins over it
+_real_open(d.RULES_FILE, "w").write("tiny swap-after=30s\nkeeper keep-in-ram swap-after=1m\n")
+free[0] = 20 * GiB; reclaim_timers.clear()
+upd4([BIGW[2], BIGW[3]])
+assert len(reclaim_timers) == 1 and timer_secs["_queue_reclaim"] == 30
+reclaim_timers.pop()(); finish_children(); assert d.frozen["app-tiny-3.scope"]["reclaimed"]
+# freeze-after: an app waits its own time before freezing; the others don't wait for it
+for n in list(d.frozen): d.unfreeze(n)
+_real_open(d.RULES_FILE, "w").write("mid freeze-after=5m\n")
+d.FREEZE_DELAY = 2.0; d.pending.clear(); delay_timers.clear(); d.recheck.update(id=0, due=0.0)
+upd4([BIGW[0], BIGW[1]])
+assert {"app-huge-1.scope", "app-mid-2.scope"} <= set(d.pending) and len(delay_timers) == 1
+clock[0] += 2.5; delay_timers.pop()()
+assert fz("app-huge-1.scope") == "1" and fz("app-mid-2.scope") == "0", "the other one after the usual 2 s"
+assert len(delay_timers) == 1 and "freezes in 4 min 57 s (rules.txt)" in d.explain()
+clock[0] += 300; delay_timers.pop()()
+assert fz("app-mid-2.scope") == "1"
+d.FREEZE_DELAY = 0
+# the panel widget's view, and keeping an app running from it (like Meta+K)
+data = tempfile.mkdtemp(); os.makedirs(f"{data}/applications")
+_real_open(f"{data}/applications/huge.desktop", "w").write(
+    "[Desktop Entry]\nType=Application\nName=Huge App\nName[de]=Riesig\nIcon=huge-icon\n\n[Desktop Action new]\nName=New\nIcon=x\n")
+os.environ["XDG_DATA_DIRS"] = data; d._desktop_entries.clear()
+_real_open(d.RULES_FILE, "w").write("keeper keep-in-ram\n")
+upd4(BIGW)
+o = json.loads(d.SaveState().Overview()); apps = {a["scope"]: a for a in o["apps"]}
+assert apps["app-huge-1.scope"]["name"] == "Huge App" and apps["app-huge-1.scope"]["icon"] == "huge-icon"
+assert apps["app-mid-2.scope"]["name"] == "mid" and apps["app-mid-2.scope"]["desktop"] == "Desktop 2", "no .desktop file: its class"
+assert apps["app-keeper-4.scope"]["keep_in_ram"] and apps["app-huge-1.scope"]["ram"] == 3 * GiB
+assert o["swap_when"] == "low-ram" and o["keep_free"] == 8 * GiB and o["free"] == 20 * GiB
+assert [a["scope"] for a in o["apps"]][:2] == ["app-huge-1.scope", "app-keeper-4.scope"], "biggest first"
+d.SaveState().KeepRunning("app-mid-2.scope", True)
+assert fz("app-mid-2.scope") == "0" and "app-mid-2.scope" in d.kept
+assert {a["scope"]: a for a in json.loads(d.SaveState().Overview())["apps"]}["app-mid-2.scope"]["state"] == "running"
+d.SaveState().KeepRunning("app-mid-2.scope", False); assert fz("app-mid-2.scope") == "1"
+d.SaveState().KeepRunning("../../etc", True); d.SaveState().KeepRunning("app-nope.scope", True)
+assert d.kept == set(), "only real app groups"
+assert d.SaveState().SwapStatus() == ("frozen apps move to swap when free RAM drops below 8.0 GiB "
+                                      "(25%, 50% while a fullscreen window is on screen); 20.0 GiB free now")
+r = json.loads(d.doctor_report()); assert r["rules"] == 1 and r["swap"]["when"] == "low-ram"
+for n in list(d.frozen): d.unfreeze(n)
+d.log = _log
+print("low-RAM swapping and rules OK")
 print("daemon tests OK")

@@ -20,7 +20,9 @@ when you come back.
   savestate resume          start freezing again
   savestate thaw-all        unfreeze everything right now (emergency button)
   savestate exclude         edit the never-freeze list
-  savestate settings        edit timing settings (freeze delay, swap delay)
+  savestate rules           edit rules for single apps (keep in RAM, swap first,
+                            freeze later...); or: savestate rule add|remove APP SETTING
+  savestate settings        edit settings (freeze delay, when apps move to swap)
   savestate log             watch what it's doing, live
   savestate start           start it now in this session (it auto-starts at login)
   savestate doctor          check that everything is set up and working
@@ -51,6 +53,40 @@ ensure_conf() {
 }
 
 kwin_scripting() { busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting "$@"; }
+
+# savestate rule add|remove APP SETTING: change rules.txt (the panel widget uses this).
+# add replaces any setting of the same kind for that app; remove takes it away (a line
+# left without settings goes). Comments and other lines stay as they are.
+rule_edit() {
+  local action=$1 word=${2,,} setting=${3,,} file="$CONF_DIR/rules.txt" tmp
+  if [[ "$action" != add && "$action" != remove ]] || [[ ! "$word" =~ ^[a-z0-9._@+-]+$ ]] \
+     || [[ ! "$setting" =~ ^(keep-in-ram|never-swap|swap-first|(swap-after|freeze-after)(=[0-9]+(\.[0-9]+)?[smh]?)?)$ ]] \
+     || [[ "$action" == add && "$setting" =~ ^(swap|freeze)-after$ ]]; then
+    echo "usage: savestate rule add|remove APP SETTING" >&2
+    echo "  settings: keep-in-ram, swap-first, swap-after=10m, freeze-after=30s" >&2
+    return 1
+  fi
+  mkdir -p "$CONF_DIR"
+  [ -f "$file" ] || cp "$DATADIR/rules.txt" "$file" 2>/dev/null || : > "$file"
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  if ! awk -v act="$action" -v w="$word" -v s="$setting" '
+    function kind(x) { x = tolower(x); sub(/=.*/, "", x); return x == "never-swap" ? "keep-in-ram" : x }
+    {
+      code = $0; sub(/#.*/, "", code)
+      n = split(code, f, " ")
+      if (n == 0 || tolower(f[1]) != w) { print; next }
+      out = f[1]
+      for (i = 2; i <= n; i++) if (kind(f[i]) != kind(s)) out = out " " f[i]
+      if (act == "add" && !done) { out = out " " s; done = 1 }
+      note = ""; if (match($0, /#.*/)) note = substr($0, RSTART)
+      if (out != f[1]) print out (note != "" ? "  " note : "")
+      else if (note != "") print note
+    }
+    END { if (act == "add" && !done) print w " " s }' "$file" > "$tmp" || ! mv "$tmp" "$file"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
 
 start_now() {
   systemctl --user daemon-reload
@@ -106,7 +142,7 @@ def line(ok, name, text):
     mark = {True: "\033[32m✓\033[0m", False: "\033[31m✗\033[0m", None: "\033[33m!\033[0m"}[ok]
     print(f"  {mark} {name:<20} {text}")
 line(True, "service version", r["version"])
-line(None if r["kwin_script"].startswith("not") else not r["kwin_script"].startswith("OLD"),
+line(None if r["kwin_script"].startswith(("not", "from before")) else not r["kwin_script"].startswith("OLD"),
      "KWin script version", r["kwin_script"])
 line(r["restore_on"], "desktop memory", ("on" if r["restore_on"] else "off")
      + f": remembering {r['remembering']} window(s) on {r['desktops']} desktop(s) right now")
@@ -118,6 +154,14 @@ line(r["watch_logout"] or None, "logout detection", "watching KDE's session" if 
 line(r["watch_shutdown"] or None, "shutdown detection", "watching logind" if r["watch_shutdown"] else "not available")
 line(r["watch_launches"] or None, "relaunch wake-up", "on" if r["watch_launches"] else "off (no systemd user bus)")
 line(None if r["paused"] else True, "freezing", "PAUSED (savestate resume)" if r["paused"] else f"on, {r['frozen']} app(s) frozen")
+sw = r.get("swap")
+if sw:   # when frozen apps' memory moves to swap
+    text = sw["text"]
+    if sw["when"] == "low-ram" and sw["free"]:
+        text += f"; {sw['free'] / 2**30:.1f} GiB free now" + (", low: moving frozen apps" if sw["low"] else "")
+    line(True, "swap", text + (f"; {sw['moved']} frozen app(s) in swap" if sw.get("moved") else ""))
+if r.get("rules"):
+    line(True, "app rules", f"{r['rules']} in rules.txt (savestate rules)")
 bus, n = r.get("bus_watch", "off"), r.get("bus_drains", 0)
 if bus == "queues":
     line(True, "message bus", "watched while anything is frozen"
@@ -222,6 +266,9 @@ case "${1:-status}" in
     else
       echo "State: $(systemctl --user is-active "$SERVICE" 2>/dev/null)"
     fi
+    swap=$(busctl --user --auto-start=no call local.savestate /local/savestate local.savestate SwapStatus 2>/dev/null)
+    swap=${swap#s \"}; swap=${swap%\"}
+    [ -n "$swap" ] && echo "${swap^}"
     n=0
     printf '%-60s %12s %12s\n' "FROZEN APP" "IN RAM" "SWAPPED"
     # Plain bash reads (no grep/cat per app), so this stays instant with many apps.
@@ -271,6 +318,14 @@ print(o.Layout(dbus_interface="local.savestate"))
   exclude)
     ensure_conf
     "${EDITOR:-nano}" "$CONF_DIR/never-freeze.txt"
+    ;;
+  rules)
+    mkdir -p "$CONF_DIR"
+    [ -f "$CONF_DIR/rules.txt" ] || cp "$DATADIR/rules.txt" "$CONF_DIR/rules.txt"
+    "${EDITOR:-nano}" "$CONF_DIR/rules.txt" && echo "Saved: takes effect right away."
+    ;;
+  rule)
+    rule_edit "${2:-}" "${3:-}" "${4:-}" || exit 1
     ;;
   settings)
     mkdir -p "$CONF_DIR"

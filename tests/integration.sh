@@ -163,6 +163,30 @@ start_service; stop_service
 ok '[ "$(md5sum < $LAYOUT)" = "$C" ]' "no window reports since it started: the saved layout is kept"
 ok 'grep -q "^kept the saved layout: no windows reported since the service started" $T/log' "and the log says so"
 
+# 16. Frozen apps move to swap only when RAM runs low (the default since 1.3): nothing while
+#     there's room; when it's low and a game goes fullscreen, the service looks at once
+#     and moves the frozen app (its rule lets it go first, without the usual 10 s wait)
+mem() { printf 'MemTotal:       33554432 kB\nMemFree:         1000000 kB\nMemAvailable:   %s kB\n' "$1" > $T/meminfo; }
+mem 20971520
+printf 'code-2 swap-first\n' > $HOME/.config/desktop-savestate/rules.txt
+: > $S/app-code-2.scope/memory.reclaim
+export SAVESTATE_SWAP_WHEN=low-ram SAVESTATE_MEMINFO=$T/meminfo; start_service; unset SAVESTATE_SWAP_WHEN SAVESTATE_MEMINFO
+upd '{"script":3,"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","x","normal",false,["d2"],"{k}"]]}'
+sleep 1.5
+ok '[ "$(cat $S/app-code-2.scope/cgroup.freeze)" = 1 ] && [ ! -s $S/app-code-2.scope/memory.reclaim ]' \
+   "low-ram: frozen, but with plenty of RAM it stays in RAM"
+mem 6291456
+upd '{"script":3,"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","x","normal",false,["d2"],"{k}"],[102,true,"Desktop 1","game","Game","normal",true,["d1"],"{g}"]]}'
+sleep 1.5
+ok '[ -s $S/app-code-2.scope/memory.reclaim ]' "RAM low, a game goes fullscreen: moved to swap right away"
+ok 'grep -q "^low RAM: 6.0 GiB free, keeping 16.0 GiB free while a fullscreen window is on screen" $T/log' "logged why"
+ok 'grep -q "^swap   app-code-2.scope" $T/log' "and logged the move"
+ok 'call SwapStatus | grep -q "below 8.0 GiB (25%, 50% while a fullscreen window is on screen); 6.0 GiB free now"' \
+   "SwapStatus answers"
+ok 'call Overview | grep -q "\"state\": \"swapped\""' "Overview: the app shows as moved to swap"
+stop_service
+rm $HOME/.config/desktop-savestate/rules.txt
+
 ok '! grep -qE "Traceback|\[error\]" $T/log' "no errors in the service log"
 stop_kwin
 echo "--- savestate doctor (inside the test bus: no systemd, no pacman here):"; sed 's/^/    /' $T/doctor

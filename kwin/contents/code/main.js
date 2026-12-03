@@ -6,6 +6,9 @@
 // After you log in, the service also says which desktop each reopened window
 // was on, and this script puts it back there.
 
+// What the service can expect from this script: 2 = window ids (1.1), 3 = reports
+// windows going fullscreen (1.3)
+const SCRIPT_LEVEL = 3;
 const SVC = "local.savestate";
 const OBJ = "/local/savestate";
 const IFACE = "local.savestate";
@@ -63,7 +66,7 @@ function sync() {
     const desks = [];
     const all = workspace.desktops || [];
     for (let i = 0; i < all.length; i++) desks.push([String(all[i].id), String(all[i].name)]);
-    const payload = { current: cur ? cur.name : "", desktops: desks, windows: out };
+    const payload = { script: SCRIPT_LEVEL, current: cur ? cur.name : "", desktops: desks, windows: out };
     callDBus(SVC, OBJ, IFACE, "Update", JSON.stringify(payload));
 }
 
@@ -137,6 +140,8 @@ function askPlace(w, refine) {
 function watch(w) {
     if (!w || !w.desktopsChanged) return;
     w.desktopsChanged.connect(requestSync);
+    // A window going fullscreen (usually a game) is the service's cue to make room in RAM
+    if (w.fullScreenChanged) w.fullScreenChanged.connect(requestSync);
 }
 
 // Meta+K: keep the app you're looking at running when you leave its desktop

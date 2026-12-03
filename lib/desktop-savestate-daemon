@@ -3,8 +3,8 @@
 desktop-savestate-daemon
 
 Freezes apps whose windows are all on virtual desktops you are not looking at,
-thaws them the moment you switch back, and after they have been frozen for a
-while pushes their memory into (compressed) swap so they stop taking up RAM.
+thaws them the moment you switch back, and when RAM runs low pushes frozen apps'
+memory into (compressed) swap, biggest first, before anything has to wait for memory.
 
 The KWin script "desktop-savestate" reports every app window and whether it is
 visible on the current desktop. We freeze per systemd scope (the app-*.scope /
@@ -54,8 +54,51 @@ CONF_DIR = os.path.expanduser("~/.config/desktop-savestate")
 DATA_DIR = os.environ.get("SAVESTATE_DATA_DIR", "/usr/share/desktop-savestate")
 EXCLUDE_FILE = os.path.join(CONF_DIR, "never-freeze.txt")
 PAUSE_FILE = os.path.join(CONF_DIR, "paused")
-# Seconds an app must stay frozen before its memory is pushed to swap (0 = never).
+RULES_FILE = os.path.join(CONF_DIR, "rules.txt")
+# When frozen apps' memory moves to (compressed) swap. SAVESTATE_SWAP_WHEN:
+#   low-ram  (default) only when free RAM drops below SAVESTATE_KEEP_FREE percent of it:
+#            biggest apps first, early enough that what you're running (a game loading
+#            a level) never waits for memory. While there's room, coming back to an
+#            app is instant.
+#   frozen   once an app has been frozen SAVESTATE_RECLAIM_AFTER seconds, needed or not
+#            (how it worked before 1.3)
+#   never
 RECLAIM_AFTER = int(os.environ.get("SAVESTATE_RECLAIM_AFTER", "120"))
+
+
+def _swap_when():
+    when = os.environ.get("SAVESTATE_SWAP_WHEN", "").strip().lower()
+    if when in ("low-ram", "frozen", "never"):
+        return when
+    # Not set (settings from before 1.3): RECLAIM_AFTER=0 meant never, and a delay other
+    # than the old default was someone's choice. The default itself gets the new way.
+    if RECLAIM_AFTER <= 0:
+        return "never"
+    return "low-ram" if RECLAIM_AFTER == 120 else "frozen"
+
+
+def _percent(var, default):
+    try:
+        return min(90.0, max(0.0, float(os.environ.get(var, default).strip().rstrip("%"))))
+    except ValueError:
+        return float(default)
+
+
+SWAP_WHEN = _swap_when()
+# Percent of RAM kept free (low-ram): below it, frozen apps move to swap. While a
+# fullscreen window is on screen (most likely a game, which loads big chunks at once)
+# more is kept free, so the room is there before the game asks for it.
+KEEP_FREE = _percent("SAVESTATE_KEEP_FREE", "25")
+GAME_KEEP_FREE = max(KEEP_FREE, _percent("SAVESTATE_GAME_KEEP_FREE", "50"))
+SWAP_MIN_FROZEN = 10   # s frozen before low RAM moves an app (you may just be passing by)
+# Swap-outs at once, each a child process at idle CPU priority. An app alone in line
+# gets them all, sharing its work: compressing gigabytes takes seconds per CPU core.
+SWAP_JOBS = min(4, max(1, (os.cpu_count() or 4) // 4))
+# How fast a game can fill RAM while loading (bytes/s). Sets how often free RAM is
+# looked at while frozen apps could move: every 1 to 10 s, sooner the closer it is.
+FILL_RATE = 2 << 30
+MEMINFO = os.environ.get("SAVESTATE_MEMINFO", "/proc/meminfo")
+MEM_TOTAL = 0          # bytes of RAM (read at startup)
 GRACE = 8          # seconds a relaunched app stays awake to open its new window
 # Wait this long after an app's last window leaves your desktop before freezing it,
 # so it can finish closing menus/popups/fullscreen transitions (thawing is instant).
@@ -129,19 +172,25 @@ CRITICAL = {c[:15] for c in (
 # last checked it's still frozen, "reclaim_timer": GLib id of its move to swap, or 0}
 frozen = {}
 pending = {}       # scope name -> when it became fully hidden (waiting FREEZE_DELAY)
-recheck_armed = False
+recheck = {"id": 0, "due": 0.0}   # the timer that freezes apps once their wait is over
 grace = {}         # app id -> monotonic time its wake-up grace ends
 kept = set()       # scopes you told to keep running with Meta+K (until they close)
 session_bus = None
 # last report from KWin: (pid, on_current, desktops, class, caption, main, kind,
 # fullscreen, desktop_ids, window_id)
 last_windows = []
+last_scopes = {}   # pid -> scope name, from that report
 last_current = ""
 protected = set()  # app groups found to contain a piece of the desktop: never frozen
 lock = threading.RLock()
-reclaim_jobs = []  # frozen apps whose memory should move to swap now, oldest first
-# The child process moving one app's memory to swap right now (see start_reclaim)
-reclaiming = {"pid": 0, "name": None, "since": None, "before": 0}
+# Moving frozen apps' memory to swap (see start_swaps): app -> {"pids", "since", "before",
+# "err"} while its child processes run, apps waiting for a free slot, child pid -> app
+swaps = {}
+swap_queue = []
+swap_pids = {}
+# Free-RAM watch (low-ram): its timer and when it's due, whether a fullscreen window is
+# on screen, and whether RAM is low now (from below the line until 5% of RAM above it)
+memwatch = {"timer": 0, "due": 0.0, "game": False, "low": False}
 
 desktops_now = []  # [[id, name], ...] in KWin's order
 tracked = {}       # window id -> {cls, title, desktops, all, floorp, removed_at, order}
@@ -207,6 +256,68 @@ def exclusions():
     except FileNotFoundError:
         _exclusions.update(key=None, words=[])
     return _exclusions["words"]
+
+
+_rules = {"key": None, "list": []}
+RULE_SETTINGS = "keep-in-ram, swap-first, swap-after=10m, freeze-after=30s"
+
+
+def duration(text):
+    """'90', '90s', '5m', '1.5h' -> seconds; None if it isn't one."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([smh]?)", text.strip().lower())
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)] if m else None
+
+
+def parse_rules(text):
+    """rules.txt -> [(word, {setting: value})]. Each line: a word, matched like the
+    never-freeze list against the app's scope name, then its settings."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        got = {}
+        for setting in words[1:]:
+            key, _, val = setting.lower().partition("=")
+            if key in ("keep-in-ram", "never-swap") and not val:
+                got["keep-in-ram"] = True
+            elif key == "swap-first" and not val:
+                got["swap-first"] = True
+            elif key in ("swap-after", "freeze-after") and duration(val) is not None:
+                got[key] = duration(val)
+            else:
+                log(f'[warn] {RULES_FILE} line {n}: "{setting}" isn\'t a setting '
+                    f"(they are: {RULE_SETTINGS})")
+        if got:
+            out.append((words[0].lower(), got))
+    return out
+
+
+def rules():
+    """Per-app rules from rules.txt, re-read only when the file changes."""
+    try:
+        st = os.stat(RULES_FILE)
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)
+        if key != _rules["key"]:
+            with open(RULES_FILE) as f:
+                _rules["list"] = parse_rules(f.read())
+            _rules["key"] = key
+    except FileNotFoundError:
+        _rules.update(key=None, list=[])
+    except OSError:
+        pass                           # (unreadable for a moment: keep what we had)
+    return _rules["list"]
+
+
+def app_rules(name, rule_list=None):
+    """The settings that apply to an app (scope name): from every line whose word is
+    in its name, later lines winning."""
+    got = {}
+    lname = name.lower()
+    for word, settings in (rules() if rule_list is None else rule_list):
+        if word in lname:
+            got.update(settings)
+    return got
 
 
 def app_id(name):
@@ -405,6 +516,7 @@ def apply(windows, scopes=None):
         if scopes is None:
             scopes = scopes_by_pid(windows)
         excl = exclusions()
+        rule_list = rules()
         now = time.monotonic()
         for a in [a for a, t in grace.items() if t <= now]:
             del grace[a]                      # wake-up grace is over
@@ -424,7 +536,7 @@ def apply(windows, scopes=None):
             unfreeze(name)
         for name in [n for n in pending if n not in target]:
             del pending[name]
-        waiting = False
+        waiting = None                 # seconds until the next app's wait is over
         for name in target:
             state = frozen.get(name)
             if state is not None:
@@ -434,8 +546,10 @@ def apply(windows, scopes=None):
                     keep_frozen(name)
                 continue
             first = pending.setdefault(name, now)
-            if now - first < FREEZE_DELAY:
-                waiting = True  # give it a moment to close menus/transitions
+            delay = app_rules(name, rule_list).get("freeze-after", FREEZE_DELAY)
+            if now - first < delay:        # a moment to close menus/transitions (or its rule)
+                left = delay - (now - first)
+                waiting = left if waiting is None else min(waiting, left)
                 continue
             del pending[name]
             # Look for desktop parts right before freezing. A frozen app can't start
@@ -447,23 +561,26 @@ def apply(windows, scopes=None):
                 continue
             if set_frozen(name, True):
                 frozen[name] = {"since": now, "reclaimed": False, "checked": now, "reclaim_timer": 0}
-                schedule_reclaim(name, now)
+                schedule_reclaim(name, now, rule_list)
                 watch_bus()
+                watch_memory(SWAP_MIN_FROZEN)
                 log(f"freeze {name}")
-        if waiting:
-            arm_recheck()
+        if waiting is not None:
+            arm_recheck(waiting)
 
 
-def arm_recheck():
-    global recheck_armed
-    if not recheck_armed:
-        recheck_armed = True
-        GLib.timeout_add(int(FREEZE_DELAY * 1000) + 100, _recheck)
+def arm_recheck(delay):
+    """Look again once the next app's wait is over (unless that's planned already)."""
+    due = time.monotonic() + delay
+    if recheck["id"]:
+        if recheck["due"] <= due + 0.05:
+            return
+        GLib.source_remove(recheck["id"])
+    recheck.update(id=GLib.timeout_add(int(delay * 1000) + 100, _recheck), due=due)
 
 
 def _recheck():
-    global recheck_armed
-    recheck_armed = False
+    recheck["id"] = 0
     return reapply()
 
 
@@ -520,26 +637,43 @@ def timer(seconds, fn, *args):
     return GLib.timeout_add(max(1, int(seconds * 1000)), fn, *args)
 
 
-def start_reclaim():
-    """Move the next waiting app's memory to swap (call with the lock held). A child
-    process does it at idle CPU priority: compressing gigabytes into zram then only uses
+def start_swaps():
+    """Start moving the queued apps' memory to swap (call with the lock held). Child
+    processes do it at idle CPU priority: compressing gigabytes into zram then only uses
     CPU time nothing else wants (a game keeps every cycle it asks for), the service stays
-    free to thaw anything at once, and switching back to the app stops it right away."""
-    while reclaim_jobs and not reclaiming["pid"]:
-        name = reclaim_jobs.pop(0)
+    free to thaw anything at once, and switching back to an app stops its move right
+    away. Up to SWAP_JOBS processes at once; an app alone in line gets all that are
+    free, each moving a share of it."""
+    while swap_queue and len(swap_pids) < SWAP_JOBS:
+        name = swap_queue.pop(0)
         state = frozen.get(name)
-        if not state or state["reclaimed"]:
+        if not state or state["reclaimed"] or name in swaps:
             continue
         before = cg_read_int(name, "memory.current")
         if before <= 0:                # app gone, or nothing in memory
             continue
-        try:
-            pid = spawn_reclaim(cg_path(name, "memory.reclaim"), before)
-        except OSError as e:
-            log(f"[warn] reclaim {name}: {e}")
-            continue
-        reclaiming.update(pid=pid, name=name, since=state["since"], before=before)
-        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, _reclaim_done)
+        parts = 1 if swap_queue else SWAP_JOBS - len(swap_pids)
+        parts = max(1, min(parts, before // (256 << 20)))    # (small apps: one is plenty)
+        job = {"pids": set(), "since": state["since"], "before": before, "err": 0}
+        path = cg_path(name, "memory.reclaim")
+        for i in range(parts):
+            try:
+                pid = spawn_reclaim(path, before // parts + (before % parts if i == 0 else 0))
+            except OSError as e:
+                log(f"[warn] reclaim {name}: {e}")
+                break
+            job["pids"].add(pid)
+            swap_pids[pid] = name
+            GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, _reclaim_done)
+        if job["pids"]:
+            swaps[name] = job
+
+
+def queue_swap(name):
+    """Line an app up to move to swap (call with the lock held)."""
+    if name not in swap_queue and name not in swaps:
+        swap_queue.append(name)
+    start_swaps()
 
 
 def spawn_reclaim(path, amount):
@@ -575,19 +709,26 @@ def spawn_reclaim(path, amount):
 
 def _reclaim_done(pid, status, *_):
     with lock:
-        if pid != reclaiming["pid"]:
+        name = swap_pids.pop(pid, None)
+        job = swaps.get(name)
+        if job is None:
             return
-        name, since, before = reclaiming["name"], reclaiming["since"], reclaiming["before"]
-        reclaiming.update(pid=0, name=None, since=None, before=0)
-        state = frozen.get(name)
+        job["pids"].discard(pid)
         code = os.waitstatus_to_exitcode(status)
-        if state and state["since"] == since and code != errno.ENOENT:   # same freeze, app still there
-            if code not in (0, errno.EAGAIN):    # EAGAIN = nothing more worth moving
+        if code not in (0, errno.EAGAIN) and not job["err"]:   # EAGAIN = nothing more worth moving
+            job["err"] = code
+        if job["pids"]:
+            return                     # its other processes are still at it
+        del swaps[name]
+        state = frozen.get(name)
+        err = job["err"]
+        if state and state["since"] == job["since"] and err != errno.ENOENT:  # same freeze, app still there
+            if err:
                 log(f"[warn] reclaim {name}: "
-                    + (os.strerror(code) if code > 0 else f"stopped by signal {-code}"))
+                    + (os.strerror(err) if err > 0 else f"stopped by signal {-err}"))
             state["reclaimed"] = True
-            log(f"swap   {name}  {mib(before)} -> {mib(cg_read_int(name, 'memory.current'))} in RAM")
-        start_reclaim()
+            log(f"swap   {name}  {mib(job['before'])} -> {mib(cg_read_int(name, 'memory.current'))} in RAM")
+        start_swaps()
 
 
 def stop_reclaim(name):
@@ -596,13 +737,107 @@ def stop_reclaim(name):
     if state and state.get("reclaim_timer"):
         GLib.source_remove(state["reclaim_timer"])
         state["reclaim_timer"] = 0
-    if name in reclaim_jobs:
-        reclaim_jobs.remove(name)
-    if reclaiming["name"] == name and reclaiming["pid"]:
+    if name in swap_queue:
+        swap_queue.remove(name)
+    for pid in (swaps[name]["pids"] if name in swaps else ()):
         try:
-            os.kill(reclaiming["pid"], signal.SIGKILL)   # its exit is handled in _reclaim_done
+            os.kill(pid, signal.SIGKILL)   # their ends are handled in _reclaim_done
         except OSError:
             pass
+
+
+_meminfo = {"fd": None}
+
+
+def meminfo(field=b"MemAvailable:"):
+    """A /proc/meminfo figure in bytes, or None. Keeps the file open: the free-RAM
+    watch reads it every few seconds while frozen apps could move to swap."""
+    try:
+        if _meminfo["fd"] is None:
+            _meminfo["fd"] = os.open(MEMINFO, os.O_RDONLY | os.O_CLOEXEC)
+        data = os.pread(_meminfo["fd"], 1024, 0)
+        i = data.index(field) + len(field)
+        return int(data[i:data.index(b"kB", i)]) * 1024
+    except (OSError, ValueError):
+        return None
+
+
+def gib(n):
+    return f"{n / 2**30:.1f} GiB"
+
+
+def keep_free():
+    """Bytes of RAM to keep free right now (low-ram)."""
+    return MEM_TOTAL * (GAME_KEEP_FREE if memwatch["game"] else KEEP_FREE) / 100
+
+
+def watch_memory(delay=0.0):
+    """Look at free RAM within `delay` seconds (low-ram), unless that's planned sooner."""
+    if SWAP_WHEN != "low-ram" or not MEM_TOTAL or KEEP_FREE <= 0:
+        return
+    due = time.monotonic() + delay
+    if memwatch["timer"]:
+        if memwatch["due"] <= due + 0.01:
+            return
+        GLib.source_remove(memwatch["timer"])
+    memwatch["due"] = due
+    memwatch["timer"] = timer(max(delay, 0.001), check_memory)
+
+
+def check_memory():
+    """Low-ram: keep KEEP_FREE percent of RAM free (GAME_KEEP_FREE while a fullscreen
+    window is on screen) by moving frozen apps to swap, biggest first (swap-first rules
+    before the rest), before anything has to wait for memory. Looks again sooner the
+    closer free RAM is to the line, and not at all while there's nothing frozen left
+    to move (a new freeze starts it again)."""
+    memwatch["timer"] = 0
+    with lock:
+        now = time.monotonic()
+        rule_list = rules()
+        movable = {}
+        for name, state in frozen.items():
+            if not state["reclaimed"] and name not in swaps:
+                r = app_rules(name, rule_list)
+                if not r.get("keep-in-ram"):
+                    movable[name] = r
+        if not movable and not swaps:
+            memwatch["low"] = False
+            return GLib.SOURCE_REMOVE
+        free = meminfo()
+        if free is None:
+            return GLib.SOURCE_REMOVE
+        line = keep_free()
+        if free < line and not memwatch["low"]:
+            memwatch["low"] = True
+            log(f"low RAM: {gib(free)} free, keeping {gib(line)} free"
+                + (" while a fullscreen window is on screen" if memwatch["game"] else "")
+                + ": moving frozen apps to swap, biggest first")
+        elif free >= line + MEM_TOTAL * 0.05:
+            memwatch["low"] = False
+        if memwatch["low"]:
+            ready = [n for n, r in movable.items()
+                     if r.get("swap-first") or now - frozen[n]["since"] >= SWAP_MIN_FROZEN]
+            size = {n: cg_read_int(n, "memory.current") for n in ready}
+            ready.sort(key=lambda n: (not movable[n].get("swap-first"), -size[n]))
+            for name in ready:
+                if len(swap_pids) >= SWAP_JOBS:
+                    break
+                queue_swap(name)
+            wait = 1
+        else:
+            wait = min(10, max(1, (free - line) / FILL_RATE))
+    watch_memory(wait)
+    return GLib.SOURCE_REMOVE
+
+
+def note_game(wins):
+    """A fullscreen window on screen (most likely a game) raises how much RAM is kept
+    free, and that moment is the time to make room: games load right after they start."""
+    game = any(w[1] and w[7] for w in wins)        # on this desktop, fullscreen
+    if game != memwatch["game"]:
+        memwatch["game"] = game
+        if game:
+            watch_memory(0)
 
 
 def watch_bus():
@@ -801,12 +1036,15 @@ def bus_health():
             "limit": 0 if limit == resource.RLIM_INFINITY else limit, "top": top_holders(peers)}
 
 
-def schedule_reclaim(name, since):
-    """Move a frozen app's memory to swap once it has stayed frozen RECLAIM_AFTER seconds
-    (thawing it cancels that: see stop_reclaim)."""
-    if RECLAIM_AFTER > 0:
-        frozen[name]["reclaim_timer"] = GLib.timeout_add_seconds(
-            RECLAIM_AFTER, _queue_reclaim, name, since)
+def schedule_reclaim(name, since, rule_list=None):
+    """Plan a frozen app's move to swap by time: as its swap-after rule says, or (frozen
+    mode) SAVESTATE_RECLAIM_AFTER seconds after freezing. Thawing cancels it."""
+    r = app_rules(name, rule_list)
+    if r.get("keep-in-ram"):
+        return
+    after = r.get("swap-after", RECLAIM_AFTER if SWAP_WHEN == "frozen" and RECLAIM_AFTER > 0 else None)
+    if after is not None:
+        frozen[name]["reclaim_timer"] = timer(max(after, 0.001), _queue_reclaim, name, since)
 
 
 def _queue_reclaim(name, since):
@@ -815,10 +1053,32 @@ def _queue_reclaim(name, since):
         # Still the same freeze (not thawed and frozen again meanwhile)?
         if state and state["since"] == since:
             state["reclaim_timer"] = 0
-            if not state["reclaimed"] and name not in reclaim_jobs:
-                reclaim_jobs.append(name)
-                start_reclaim()
+            if not state["reclaimed"]:
+                queue_swap(name)
     return GLib.SOURCE_REMOVE
+
+
+def swap_text():
+    """How frozen apps move to swap, in a few words (log, savestate status and doctor)."""
+    if SWAP_WHEN == "never":
+        return "frozen apps stay in RAM (swap only by rules.txt)"
+    if SWAP_WHEN == "frozen":
+        return f"frozen apps move to swap after {RECLAIM_AFTER} s"
+    if not MEM_TOTAL or KEEP_FREE <= 0:
+        return "frozen apps stay in RAM (free RAM unknown)"
+    return (f"frozen apps move to swap when free RAM drops below "
+            f"{gib(MEM_TOTAL * KEEP_FREE / 100)} ({KEEP_FREE:g}%, {GAME_KEEP_FREE:g}% while "
+            "a fullscreen window is on screen)")
+
+
+def span(seconds):
+    """90 -> '1 min 30 s'."""
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min" + (f" {seconds % 60} s" if seconds % 60 else "")
+    return f"{seconds // 3600} h" + (f" {seconds % 3600 // 60} min" if seconds % 3600 // 60 else "")
 
 
 def short(s, n=34):
@@ -832,7 +1092,11 @@ def explain():
         wins, cur = list(last_windows), last_current
         now = time.monotonic()
         awake = {a for a, t in grace.items() if t > now}
+        waits = dict(pending)
+        frozen_now = {n: dict(st) for n, st in frozen.items()}
+        moving = set(swaps)
     excl = exclusions()
+    rule_list = rules()
     paused = os.path.exists(PAUSE_FILE)
     groups = {}
     for pid, vis, desks, cls, cap, main, kind, full, *_ in wins:
@@ -868,14 +1132,25 @@ def explain():
                 why = "has a window on this desktop"
             elif any(v for v, _, _, _, m in g["wins"] if not m):
                 why = "has a menu/popup/overlay on screen"
-            elif name in pending:
-                why = "freezing in a moment"
+            elif name in waits:
+                delay = app_rules(name, rule_list).get("freeze-after")
+                why = ("freezing in a moment" if delay is None else
+                       f"freezes in {span(max(0, delay - (now - waits[name])))} (rules.txt)")
             elif app_id(name) in awake:
                 why = "just relaunched, awake for a few seconds"
             elif paused:
                 why = "savestate is paused"
             else:
                 why = "all its windows are on other desktops"
+            tags = []
+            if name in moving:
+                tags.append("moving to swap")
+            elif name in frozen_now and frozen_now[name]["reclaimed"]:
+                tags.append("moved to swap")
+            if app_rules(name, rule_list).get("keep-in-ram") and name in frozen_now:
+                tags.append("kept in RAM by rules.txt")
+            if tags:
+                why += f" ({', '.join(tags)})"
         shown = mains + [w for w in g["wins"] if not w[4] and w[0]]  # + on-screen extras
         where = "; ".join(f"{d or '?'}: [{c}] {short(t)}" for _, d, c, t, _ in shown) or "(popups only)"
         rows.append((state != "FROZEN", label.lower(), label, state, why, where))
@@ -1438,17 +1713,24 @@ def watch_session_end():
         return None
 
 
-def note_script_version(wins):
-    """KWin scripts before 1.1.0 don't send window ids, so nothing can be remembered."""
+def note_script_version(wins, level=None):
+    """Which KWin script is loaded: before 1.1 it sends no window ids (nothing can be
+    remembered); before 1.3 it doesn't report windows going fullscreen (games)."""
     if not wins:
         return
-    new = any(w[9] for w in wins)
-    status = "current (sends window ids)" if new else "OLD: run 'savestate start' or log out and in"
+    if isinstance(level, int) and level >= 3:
+        status = "current"
+    elif any(w[9] for w in wins):
+        status = "from before 1.3: run 'savestate start' (or log out and in)"
+    else:
+        status = "OLD: run 'savestate start' or log out and in"
     if status != report["kwin_script"]:
         report["kwin_script"] = status
-        if not new:
-            log("[warn] KWin is running an old Desktop Save States script: desktops can't be "
-                "remembered until it's reloaded (savestate start, or log out and back in)")
+        if status != "current":
+            log("[warn] KWin is running an older Desktop Save States script: "
+                + ("desktops can't be remembered" if status.startswith("OLD") else
+                   "games going fullscreen aren't noticed")
+                + " until it's reloaded (savestate start, or log out and back in)")
 
 
 def doctor_report():
@@ -1479,7 +1761,11 @@ def doctor_report():
             "watch_shutdown": report["watch_shutdown"], "frozen": len(frozen),
             "paused": os.path.exists(PAUSE_FILE),
             "bus_watch": bus_watch_state(), "bus_drains": bus_watch["drains"], "bus": bus,
-            "bus_peak": {k: bus_peak[k] for k in ("n", "at", "top")} if bus_peak["n"] else None})
+            "bus_peak": {k: bus_peak[k] for k in ("n", "at", "top")} if bus_peak["n"] else None,
+            "swap": {"text": swap_text(), "when": SWAP_WHEN, "free": meminfo() or 0,
+                     "low": memwatch["low"], "game": memwatch["game"],
+                     "moved": sum(1 for st in frozen.values() if st["reclaimed"])},
+            "rules": len(rules())})
 
 
 def bus_watch_state():
@@ -1518,20 +1804,92 @@ def layout_text():
     return "\n".join(out)
 
 
+_desktop_entries = {}
+
+
+def desktop_entry(app):
+    """(Name, Icon) from an app's .desktop file, or None; remembered."""
+    if app in _desktop_entries:
+        return _desktop_entries[app]
+    found = None
+    dirs = [os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")]
+    dirs += (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    for d in dirs:
+        try:
+            with open(os.path.join(d, "applications", f"{app}.desktop")) as f:
+                name = icon = None
+                in_entry = False
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("["):
+                        if in_entry:
+                            break
+                        in_entry = line == "[Desktop Entry]"
+                    elif in_entry and line.startswith("Name=") and name is None:
+                        name = line[5:]
+                    elif in_entry and line.startswith("Icon=") and icon is None:
+                        icon = line[5:]
+            found = (name or app, icon or app)
+            break
+        except OSError:
+            continue
+    _desktop_entries[app] = found
+    return found
+
+
+def overview():
+    """For the panel widget (JSON): frozen apps and apps kept running, with their memory,
+    and how swapping stands. Only runs while the widget is open."""
+    with lock:
+        now = time.monotonic()
+        rule_list = rules()
+        seen = {}                      # scope -> (window class, [desktops])
+        for w in last_windows:
+            name = last_scopes.get(w[0])
+            if name and w[5] and (name in frozen or name in kept):
+                cls, desks = seen.setdefault(name, (w[3], []))
+                if w[2] and w[2] not in desks:
+                    desks.append(w[2])
+        apps = []
+        for name in set(frozen) | set(kept):
+            state = frozen.get(name)
+            cls, desks = seen.get(name, ("", []))
+            aid = app_id(name) or name
+            entry = desktop_entry(aid) or (desktop_entry(cls) if cls else None) \
+                or (cls or aid, cls or aid)
+            apps.append({
+                "scope": name, "id": aid, "name": entry[0], "icon": entry[1],
+                "desktop": ", ".join(desks),
+                "state": ("running" if state is None else "swapping" if name in swaps
+                          else "swapped" if state["reclaimed"] else "frozen"),
+                "frozen_s": int(now - state["since"]) if state else 0,
+                "kept": name in kept, "keep_in_ram": bool(app_rules(name, rule_list).get("keep-in-ram")),
+                "ram": cg_read_int(name, "memory.current"),
+                "swap": cg_read_int(name, "memory.swap.current")})
+        apps.sort(key=lambda a: (a["state"] == "running", -(a["ram"] + a["swap"]), a["name"].lower()))
+        return json.dumps({
+            "version": VERSION, "paused": os.path.exists(PAUSE_FILE), "swap_when": SWAP_WHEN,
+            "swap_text": swap_text(), "free": meminfo() or 0, "total": MEM_TOTAL,
+            "keep_free": keep_free() if SWAP_WHEN == "low-ram" else 0,
+            "game": memwatch["game"], "low": memwatch["low"], "apps": apps})
+
+
 class SaveState(dbus.service.Object):
     @dbus.service.method(BUS_NAME)
     def Update(self, payload):
-        global last_current
+        global last_current, last_scopes
         try:
-            cur, wins, desks = normalize(json.loads(str(payload)))
+            data = json.loads(str(payload))
+            cur, wins, desks = normalize(data)
             with lock:
                 check_login()
                 last_report[0] = time.time()
                 last_current = cur
-                note_script_version(wins)
-                scopes = scopes_by_pid(wins)
+                note_script_version(wins, data.get("script") if isinstance(data, dict) else None)
+                scopes = last_scopes = scopes_by_pid(wins)
                 track(wins, desks, scopes)
                 apply(wins, scopes)
+                note_game(wins)
         except Exception as e:  # never let a bad message kill the daemon
             log(f"[error] {e!r}")
 
@@ -1578,6 +1936,26 @@ class SaveState(dbus.service.Object):
     def ThawAll(self):
         thaw_ours("requested")
 
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def Overview(self):
+        return overview()
+
+    @dbus.service.method(BUS_NAME, in_signature="sb")
+    def KeepRunning(self, scope, on):
+        """Keep an app running (like Meta+K) or let it freeze again, by scope name."""
+        name = str(scope)
+        if not name or "/" in name or not os.path.isdir(os.path.join(APP_SLICE, name)):
+            return
+        with lock:
+            (kept.add if on else kept.discard)(name)
+            log(f"keep   {name}  {'on' if on else 'off'}")
+            apply(last_windows)
+
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def SwapStatus(self):
+        free = meminfo() if SWAP_WHEN == "low-ram" else None
+        return swap_text() + (f"; {gib(free)} free now" if free is not None else "")
+
 
 def first_run():
     """Give a new user the default never-freeze list."""
@@ -1617,6 +1995,13 @@ def main():
     bus.add_signal_receiver(on_kwin_owner_changed, signal_name="NameOwnerChanged",
                             dbus_interface="org.freedesktop.DBus", arg0="org.kde.KWin")
     monitor = watch_session_end()  # noqa: F841 (keep the connection alive)
+    global MEM_TOTAL
+    MEM_TOTAL = meminfo(b"MemTotal:") or 0
+    if SWAP_WHEN == "low-ram" and not MEM_TOTAL:
+        log(f"[warn] can't read {MEMINFO}: frozen apps won't be moved to swap")
+    when = os.environ.get("SAVESTATE_SWAP_WHEN", "").strip()
+    if when and when.lower() not in ("low-ram", "frozen", "never"):
+        log(f'[warn] SAVESTATE_SWAP_WHEN="{when}" isn\'t low-ram, frozen or never: using {SWAP_WHEN}')
     loop = GLib.MainLoop()
 
     def stop():
@@ -1635,7 +2020,7 @@ def main():
 
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, stop)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, stop)
-    log(f"desktop-savestate {VERSION} running (swap frozen apps after {RECLAIM_AFTER}s)")
+    log(f"desktop-savestate {VERSION} running ({swap_text()})")
     loop.run()
 
 

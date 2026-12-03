@@ -8,7 +8,8 @@ let nextId = 1;
 function W(pid, desktops, opts = {}) {
     return Object.assign({ pid, desktops, onAllDesktops: false, normalWindow: true, dialog: false,
                            resourceClass: "floorp", caption: "t" + pid, internalId: "{w" + (nextId++) + "}",
-                           desktopsChanged: Sig(), captionChanged: Sig() }, opts);
+                           fullScreen: false, desktopsChanged: Sig(), captionChanged: Sig(),
+                           fullScreenChanged: Sig() }, opts);
 }
 const wins = [W(10, [D1]), W(20, [D2]), W(30, [], { onAllDesktops: true }),
               W(40, [D2], { normalWindow: false }), W(0, [D1]), W(60, [D1, D2])];
@@ -128,6 +129,14 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     assert.strictEqual(updates().length, 3, "a desktop switch on its own: sent as soon as KWin is done with it");
     const gone = list.pop(); ws.windowRemoved.emit(gone); flush();
     assert.strictEqual(JSON.parse(updates().at(-1)[4]).windows.length, 6, "closed window no longer reported");
+    // going fullscreen (a game) is reported too, and every report says what script it is
+    const g = W(30, [D2]); list.push(g); ws.windowAdded.emit(g); flush();
+    const before = updates().length;
+    g.fullScreen = true; g.fullScreenChanged.emit(); flush();
+    assert.strictEqual(updates().length, before + 1, "going fullscreen is reported");
+    const last = JSON.parse(updates().at(-1)[4]);
+    assert.strictEqual(last.script, 3);
+    assert.strictEqual(last.windows.find(w => w[0] === 30)[6], true, "with the fullscreen flag");
     console.log("one report per burst ok");
 }
 console.log("kwin script tests OK");

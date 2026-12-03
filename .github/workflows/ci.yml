@@ -53,6 +53,26 @@ jobs:
       - name: Frozen apps and dbus-broker (real broker, as on Arch)
         run: tests/bus_watch.sh
 
+  plasma:
+    name: Widget and KWin script on real Plasma
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install KWin, Plasma, the widget viewer and Python D-Bus
+        run: |
+          pacman -Syu --noconfirm --needed kwin plasma-workspace plasma5support plasma-sdk \
+            qt6-declarative qt6-wayland python-dbus python-gobject dbus
+          useradd -m tester
+          chown -R tester .
+
+      - name: Panel widget in real Plasma (no screen)
+        run: su tester -c tests/plasma_widget.sh
+
+      - name: KWin script in a real KWin (virtual screen)
+        run: su tester -c tests/real_kwin.sh
+
   package:
     name: Build Arch package
     runs-on: ubuntu-latest

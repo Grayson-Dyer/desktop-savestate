@@ -13,8 +13,10 @@ install:
 	install -Dm644 kwin/contents/code/main.js   $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/contents/code/main.js
 	install -Dm644 systemd/$(PKG).service       $(DESTDIR)$(PREFIX)/lib/systemd/user/$(PKG).service
 	install -Dm644 dbus/local.savestate.service $(DESTDIR)$(PREFIX)/share/dbus-1/services/local.savestate.service
+	install -Dm644 systemd/dbus-broker-room.conf $(DESTDIR)$(PREFIX)/lib/systemd/user/dbus-broker.service.d/desktop-savestate.conf
 	install -Dm644 share/never-freeze.txt       $(DESTDIR)$(PREFIX)/share/$(PKG)/never-freeze.txt
 	install -Dm644 share/settings.conf          $(DESTDIR)$(PREFIX)/share/$(PKG)/settings.conf
+	install -Dm644 share/rules.txt              $(DESTDIR)$(PREFIX)/share/$(PKG)/rules.txt
 	install -Dm644 man/savestate.1              $(DESTDIR)$(PREFIX)/share/man/man1/savestate.1
 	install -Dm644 completions/savestate.fish   $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/savestate.fish
 	install -Dm644 completions/savestate.bash   $(DESTDIR)$(PREFIX)/share/bash-completion/completions/savestate
