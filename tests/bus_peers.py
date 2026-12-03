@@ -2,6 +2,8 @@
   healthy   keeps reading and calling the bus, like any working app (or KWin)
   sleeper   subscribes to the test signal and gets frozen by the service
   emitter   PAYLOAD COUNT: sends COUNT signals of PAYLOAD bytes every 100 ms
+  connections N: opens N more connections to the bus and holds them (like a program
+            that leaks them), printing "holding N" or where it failed
 Each prints "DISCONNECTED" if the bus drops it."""
 import os
 import sys
@@ -40,6 +42,15 @@ if role == "healthy":
             say("call failed:", e.get_dbus_name())
         return True
     GLib.timeout_add(200, call)
+elif role == "connections":
+    held = []
+    for _ in range(int(sys.argv[2])):
+        try:
+            held.append(dbus.bus.BusConnection(dbus.bus.BUS_SESSION))
+        except dbus.DBusException as e:
+            say(f"connection {len(held) + 1} failed:", e.get_dbus_name())
+            break
+    say("holding", len(held))
 elif role == "emitter":
     class Flood(dbus.service.Object):
         @dbus.service.signal("test.Flood", signature="s")

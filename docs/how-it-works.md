@@ -196,6 +196,13 @@ the same way. Save important work as usual, or hibernate.
   32-bit number. Once it's used up, the broker disconnects whichever program next needs
   room for a message. `tests/bus_watch.sh` reproduces that on a real dbus-broker and
   checks that the watch prevents it.
+- dbus-broker (up to at least 37) also exits when the session bus runs out of open files
+  (issue #435), and it keeps the soft limit of 1024 that systemd gives user services,
+  with two files per connection. When the service starts it raises the running broker's
+  soft limit to 16384 with `prlimit` (allowed for your own processes, up to their hard
+  limit), the value dbus-broker's own system-bus unit sets. `tests/bus_watch.sh` also
+  shows a bus with a low limit dying from 300 connections, and surviving them with the
+  service running.
 
 See [`man savestate`](../man/savestate.1) for every command and setting, and the
 [FAQ](faq.md) for specific situations.

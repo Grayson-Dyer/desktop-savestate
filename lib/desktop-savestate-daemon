@@ -33,6 +33,7 @@ import json
 import os
 import queue
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -70,11 +71,16 @@ CHUNK = 256 << 20  # reclaim in 256 MiB steps so a thaw can interrupt it
 # moment to read them.
 BUS_CHECK_EVERY = float(os.environ.get("SAVESTATE_BUS_CHECK_EVERY", "15"))  # seconds
 BUS_DRAIN_ABOVE = 1 << 20   # bytes waiting for one app before it gets to read them
-BUS_DRAIN_FDS = 16          # files waiting for one app (the bus holds them open)
+BUS_DRAIN_FDS = 0           # files waiting for one app (the bus holds them open, see below)
 BUS_DRAIN_FOR = 1000        # ms the app runs to read them, again while more keep coming,
 BUS_DRAIN_MAX = 10          # but at most this many seconds in a row
 BUS_BREATHE_EVERY = 120     # if the bus can't show its queues: every frozen app reads this often
-VERSION = "1.1.5"
+# dbus-broker (up to at least version 37) ends the whole session when the session bus
+# runs out of open files (its issue #435). It keeps the 1024 that systemd gives user
+# services and uses two per connected program, so about 500 connections are enough.
+# We give it the room dbus-broker's own system bus gets (within its hard limit).
+BUS_OPEN_FILES = 16384
+VERSION = "1.1.6"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 
@@ -597,6 +603,70 @@ def stop_draining(name):
         GLib.source_remove(state["timer"])
 
 
+def bus_process():
+    """The dbus-broker process behind the session bus, or None (other bus programs
+    handle their limits themselves). The bus names its launcher; the broker is its child."""
+    try:
+        launcher = int(session_bus.call_blocking(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID", "s", ("org.freedesktop.DBus",)))
+        with open(f"/proc/{launcher}/task/{launcher}/children") as f:
+            children = f.read().split()
+    except Exception:
+        return None
+    for pid in children:
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() == "dbus-broker":
+                    return int(pid)
+        except OSError:
+            pass
+    return None
+
+
+def give_bus_room():
+    """Let the session bus keep BUS_OPEN_FILES files open, so a busy session can't make
+    it run out (and end the session). Done while it runs: no restart, no logout."""
+    pid = bus_process()
+    if pid is None:
+        return
+    try:
+        soft, hard = resource.prlimit(pid, resource.RLIMIT_NOFILE)
+        room = BUS_OPEN_FILES if hard == resource.RLIM_INFINITY else min(BUS_OPEN_FILES, hard)
+        if soft != resource.RLIM_INFINITY and soft < room:
+            resource.prlimit(pid, resource.RLIMIT_NOFILE, (room, hard))
+            log(f"message bus: room for {room} open files (it had {soft}, and running out "
+                "of them ends the session)")
+    except (OSError, ValueError) as e:
+        log(f"[warn] couldn't give the message bus more room for open files ({e})")
+
+
+def bus_health():
+    """For doctor: the session bus's connections, open files and limit, and the programs
+    holding the most connections; None if that can't be read (not dbus-broker)."""
+    pid = bus_process()
+    try:
+        stats = session_bus.call_blocking(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Debug.Stats",
+            "GetStats", "", (), timeout=3)
+        peers = stats["org.bus1.DBus.Debug.Stats.PeerAccounting"]
+        files = len(os.listdir(f"/proc/{pid}/fd"))
+        limit = resource.prlimit(pid, resource.RLIMIT_NOFILE)[0]
+    except Exception:
+        return None
+    holders = {}
+    for peer in peers:
+        try:
+            with open(f"/proc/{int(peer[1]['ProcessID'])}/comm") as f:
+                prog = f.read().strip()
+        except (OSError, KeyError, IndexError, TypeError, ValueError):
+            prog = "?"
+        holders[prog] = holders.get(prog, 0) + 1
+    top = sorted(holders.items(), key=lambda kv: -kv[1])[:3]
+    return {"connections": len(peers), "files": files,
+            "limit": 0 if limit == resource.RLIM_INFINITY else limit, "top": top}
+
+
 def schedule_reclaim(name, since):
     """Move a frozen app's memory to swap once it has stayed frozen RECLAIM_AFTER seconds."""
     if RECLAIM_AFTER > 0:
@@ -808,6 +878,7 @@ def check_login():
     if kwin["key"] is not None:        # we kept running while you logged out and back in
         log("new login: starting fresh")
         start_fresh_session()
+        give_bus_room()
     kwin["key"] = key
     load_restore(key, age)
 
@@ -1231,6 +1302,7 @@ def note_script_version(wins):
 
 def doctor_report():
     """Everything `savestate doctor` needs from the service, as JSON."""
+    bus = bus_health()                # D-Bus calls: not under the lock
     with lock:
         now = time.monotonic()
         restoring = restore_active()          # also notices "everything is back"
@@ -1255,7 +1327,7 @@ def doctor_report():
             "watch_launches": report["watch_launches"], "watch_logout": report["watch_logout"],
             "watch_shutdown": report["watch_shutdown"], "frozen": len(frozen),
             "paused": os.path.exists(PAUSE_FILE),
-            "bus_watch": bus_watch_state(), "bus_drains": bus_watch["drains"]})
+            "bus_watch": bus_watch_state(), "bus_drains": bus_watch["drains"], "bus": bus})
 
 
 def bus_watch_state():
@@ -1375,9 +1447,12 @@ def main():
     global session_bus
     DBusGMainLoop(set_as_default=True)
     bus = session_bus = dbus.SessionBus()
+    give_bus_room()                # first: a busy session can fill the bus at any time
     name = dbus.service.BusName(BUS_NAME, bus, do_not_queue=True)  # noqa: F841
     SaveState(bus, OBJ_PATH)
     try:  # hear about every app launch from the systemd user manager
+        if not bus.name_has_owner("org.freedesktop.systemd1"):   # (don't wait 25 s for it)
+            raise dbus.DBusException("the systemd user manager isn't on the session bus")
         mgr = bus.get_object("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
         dbus.Interface(mgr, "org.freedesktop.systemd1.Manager").Subscribe()
         bus.add_signal_receiver(on_unit_new, signal_name="UnitNew",

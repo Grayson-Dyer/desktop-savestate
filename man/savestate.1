@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.1.5" "User Commands"
+.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.1.6" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -250,6 +250,14 @@ about a second to read them (longer if more keep coming, at most 10 seconds). A 
 app that gets no messages, like most games, stays fully paused. On a bus that can't show
 its queues, every frozen app gets that second every 2 minutes. \fBsavestate doctor\fR
 shows this on its \(lqmessage bus\(rq line, and the log on its \fBdrain\fR lines.
+.PP
+The bus can also run out of open files. dbus\-broker uses two for each connected
+program and keeps the 1024 that systemd gives user services, and up to at least version
+37 it then exits, which ends the session (its issue #435): about 500 connections are
+enough. So the service raises the session bus's limit to 16384, the value dbus\-broker
+uses for the system bus, as soon as it starts; no restart or logout is needed.
+\fBsavestate doctor\fR shows the bus's connections and open files on its \(lqbus open
+files\(rq line, with the programs holding the most connections.
 .SH GPU WORK AND LONG JOBS
 .IP \(bu 2
 GPU jobs (image generators such as Stable Diffusion, local language models, renders,
@@ -395,6 +403,12 @@ Run \fBsavestate doctor\fR: its \(lqrestore at login\(rq line says what happened
 the log at the end shows a \(lqplace\(rq line for every window it moved). Also check that
 Plasma reopens apps at login (see \fBRESTORING AFTER A RESTART\fR) and that
 \fBsavestate layout\fR lists your windows before you restart.
+.TP
+The whole desktop went black, with only a text cursor
+The session's message bus stopped and took the session with it. \fBjournalctl \-\-user
+\-u dbus\-broker\fR shows why; \(lqToo many open files\(rq means it ran out of open files
+(see \fBHOW FREEZING WORKS\fR). \fBsavestate doctor\fR shows how much the bus is using
+now, and which programs hold the most connections.
 .TP
 Extra Floorp windows after login that belong to Desktop 1's Floorp
 Plasma restarted the Floorp copies without their profiles. \fBsavestate doctor\fR shows

@@ -632,4 +632,29 @@ d.frozen.clear(); d.bus_watch["timer"] = 7
 assert d.check_bus() is False and d.bus_watch["timer"] == 0
 d.log = _log
 print("message bus watch OK")
+
+# --- 1.1.6: the session bus gets room for open files ------------------------------------
+# A stand-in for dbus-broker: a process named dbus-broker, started with systemd's 1024-like
+# low limit, as the child of the bus "launcher" (this test process)
+import resource
+fake_broker = os.path.join(tempfile.mkdtemp(), "dbus-broker"); shutil.copy("/bin/sleep", fake_broker)
+def low_limit(): resource.setrlimit(resource.RLIMIT_NOFILE, (256, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+broker = _sp.Popen([fake_broker, "30"], preexec_fn=low_limit); _t.sleep(0.2)
+replies = {"GetConnectionUnixProcessID": os.getpid(), "GetStats": stats()}
+d.session_bus = types.SimpleNamespace(call_blocking=lambda _n, _p, _i, method, *a, **k: replies[method])
+assert d.bus_process() == broker.pid, "the bus names its launcher; the broker is its child"
+logs = []; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+d.give_bus_room()
+soft, hard = resource.prlimit(broker.pid, resource.RLIMIT_NOFILE)
+assert soft == (16384 if hard == resource.RLIM_INFINITY else min(16384, hard)), soft
+assert any("room for" in l and "it had 256" in l for l in logs)
+logs.clear(); d.give_bus_room(); assert not logs, "already enough: left alone"
+h = d.bus_health()
+assert h["connections"] == len(stats()["org.bus1.DBus.Debug.Stats.PeerAccounting"]) and h["files"] >= 3
+assert h["limit"] == soft and h["top"] and h["top"][0][1] >= 1
+# another bus program (not dbus-broker under its launcher): left alone
+replies["GetConnectionUnixProcessID"] = broker.pid
+assert d.bus_process() is None and d.bus_health() is None
+broker.kill(); broker.wait(); d.log = _log
+print("bus open files OK")
 print("daemon tests OK")

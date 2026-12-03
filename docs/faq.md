@@ -106,16 +106,23 @@ at login (System Settings → Session → Desktop Session → "On login, launch 
 open"), and check what will be restored with `savestate layout`. If windows still don't
 go back, run `savestate doctor`: its "restore at login" line says what happened.
 
-### My whole desktop went black after I'd left apps paused for a while
+### My whole desktop went black, with only a text cursor
 
-Fixed in 1.1.5. A frozen app can't read the messages other programs send it over D-Bus,
-so they wait in the session's message bus. With dbus-broker (Arch's and CachyOS's
-default), all of your programs share one allowance there; after enough time, messages
-waiting for paused apps could fill it, and the bus then disconnected programs that were
-still working, KWin included, which ended the session (the screen goes black with a
-text cursor). Now, while anything is frozen, Desktop Save States watches the bus and lets
-a paused app read its messages when they pile up. `savestate doctor` shows this on its
-"message bus" line; `drain` lines in `savestate log` show when an app was let read.
+The session's message bus (D-Bus) stopped, and Plasma can't run without it. With
+dbus-broker (Arch's and CachyOS's default) there are two ways that can happen, and
+Desktop Save States guards against both:
+
+- **It runs out of open files** (`journalctl --user -u dbus-broker` says "Too many open
+  files"). dbus-broker uses two for each connected program and keeps the 1024 that
+  systemd gives it, and up to at least version 37 it then exits (dbus-broker issue #435),
+  so about 500 connections are enough. Since 1.1.6 the service raises that limit to
+  16384 as soon as it starts. `savestate doctor` shows the bus's connections and open
+  files, and which programs hold the most connections: if one program holds hundreds,
+  that program is leaking them.
+- **Messages for paused apps pile up** until they fill the bus's allowance, after which it
+  disconnects programs that are still working, KWin included. Since 1.1.5 the service
+  lets a paused app read its messages when they pile up (`drain` lines in
+  `savestate log`; the "message bus" line in `savestate doctor`).
 
 ### After login there were extra Floorp windows that belong to Desktop 1's Floorp
 

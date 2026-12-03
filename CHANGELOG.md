@@ -6,6 +6,29 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-02
+
+### Fixed
+- **The session's message bus could run out of open files and end the session.**
+  dbus-broker uses two open files for each connected program and keeps the 1024 that
+  systemd gives user services; up to at least version 37 it then exits instead of
+  refusing the connection (dbus-broker issue #435, CVE-2026-16730), and with it goes the
+  whole Plasma session. This is what ended the session in the report that led to 1.1.5,
+  whose explanation of it was wrong: the bus's log showed "Too many open files". The
+  service now raises the running bus's limit to 16384, the value dbus-broker uses for
+  the system bus, as soon as it starts. No restart or logout is needed. (1.1.5's
+  message-bus watch stays: the message allowance it guards is a separate, real limit.)
+- A frozen app with any files waiting for it in the bus now gets to read them (it took
+  more than 16 before): each one holds one of the bus's open files.
+- The service no longer waits 25 seconds at startup when the systemd user manager isn't
+  on the session bus.
+
+### Added
+- `savestate doctor` shows the bus's connections and open files against its limit, and
+  the programs holding the most connections.
+- `tests/bus_watch.sh` also shows a bus with a low limit dying from 300 connections, and
+  surviving them with the service running.
+
 ## [1.1.5] - 2026-12-02
 
 ### Fixed
@@ -170,7 +193,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.6
 [1.1.5]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.5
 [1.1.4]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.4
 [1.1.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.3

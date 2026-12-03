@@ -1,6 +1,6 @@
 # Maintainer: Grayson Dyer <https://github.com/Grayson-Dyer>
 pkgname=desktop-savestate
-pkgver=1.1.5
+pkgver=1.1.6
 pkgrel=1
 pkgdesc="Freeze apps on KDE Plasma virtual desktops you aren't using; resume them exactly where they were"
 arch=('any')

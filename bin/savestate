@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.1.5
+VERSION=1.1.6
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -128,6 +128,16 @@ elif bus == "not yet":
     line(True, "message bus", "watched once something is frozen")
 else:
     line(False, "message bus", "not watched (SAVESTATE_BUS_CHECK_EVERY=0): frozen apps can end your session")
+b = r.get("bus")
+if b:   # dbus-broker ends the session if it runs out of open files
+    used = f"{b['connections']} connections, {b['files']} of {b['limit'] or 'unlimited'} open files"
+    most = ", ".join(f"{prog} {n}" for prog, n in b["top"])
+    if b["limit"] and b["files"] >= b["limit"] * 0.8:
+        line(False, "bus open files", f"{used}: nearly out (most connections: {most})")
+    elif b["limit"] and b["limit"] <= 1024:
+        line(None, "bus open files", f"{used}: low limit, see savestate log (most connections: {most})")
+    else:
+        line(True, "bus open files", f"{used} (most connections: {most})")
 PYDOC
   mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
   case "${mode:-restorePreviousLogout}" in
