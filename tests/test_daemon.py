@@ -730,4 +730,36 @@ d.stop_draining("app-big-1.scope")
 for n in list(d.frozen): d.unfreeze(n)
 d.log = _log
 print("lighter on the machine OK")
+
+# --- 1.2.1: a service that hasn't seen your windows leaves the saved layout alone -----------
+# (after the session crashed, a restarted service ran with no KWin and saved "no windows"
+# over the layout saved during the session, so the next login had nothing to put back)
+logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+_real_open(d.LAYOUT_FILE, "w").write('{"windows": [{"cls": "code"}]}'); before = _real_open(d.LAYOUT_FILE).read()
+heard, d.last_report[0] = d.last_report[0], 0.0
+assert d.save_layout() is False and _real_open(d.LAYOUT_FILE).read() == before, "kept as it was"
+d.session_ending(True, "ending"); d.session_ending(False)
+assert _real_open(d.LAYOUT_FILE).read() == before, "not at logout either"
+d.last_report[0] = heard
+assert d.save_layout() is True and _real_open(d.LAYOUT_FILE).read() != before, "saved once KWin has reported"
+# --- and the bus: far more connections than a desktop needs are noted, with who holds them
+me = _real_open(f"/proc/{os.getpid()}/comm").read().strip()
+peers = [[f":1.{i}", {"ProcessID": os.getpid(), "UnixUserID": os.getuid()}, {}] for i in range(340)] + \
+        [[f":2.{i}", {"ProcessID": 999999999, "UnixUserID": os.getuid()}, {}] for i in range(10)]
+d.bus_peak.update(n=0, at=0.0, top=[], logged=0); logs.clear()
+d.note_crowd(peers[:120]); assert d.bus_peak["n"] == 0 and not logs, "a usual number: nothing noted"
+d.note_crowd(peers)
+assert d.bus_peak["n"] == 350 and d.bus_peak["top"][0] == (me, 340) and ("?", 10) in d.bus_peak["top"]
+crowd_lines = lambda: [l for l in logs if "connections, far more than a desktop needs" in l]
+assert len(crowd_lines()) == 1 and f"{me} 340" in crowd_lines()[0], logs
+d.note_crowd(peers + peers[:30]); assert d.bus_peak["n"] == 380 and len(crowd_lines()) == 1, "the log: every 100 more"
+d.note_crowd(peers[:200]); assert d.bus_peak["n"] == 380, "the most seen is kept"
+big = {"org.bus1.DBus.Debug.Stats.PeerAccounting": peers * 2, "org.bus1.DBus.Debug.Stats.UserAccounting": []}
+d.session_bus = types.SimpleNamespace(call_blocking=lambda *a, **k: big)
+d.bus_backlog(); assert d.bus_peak["n"] == 700 and len(crowd_lines()) == 2, "seen through the bus watch"
+assert json.loads(d.doctor_report())["bus_peak"]["n"] == 700, "and in savestate doctor"
+d.bus_peak.update(n=0, at=0.0, top=[], logged=0)
+assert json.loads(d.doctor_report())["bus_peak"] is None
+d.log = _log
+print("kept layout and crowded bus OK")
 print("daemon tests OK")

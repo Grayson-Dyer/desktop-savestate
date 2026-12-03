@@ -120,7 +120,9 @@ Desktop Save States guards against both:
   so about 500 connections are enough. Since 1.1.6 the service raises that limit to
   16384 as soon as it starts. `savestate doctor` shows the bus's connections and open
   files, and which programs hold the most connections: if one program holds hundreds,
-  that program is leaking them.
+  that program is leaking them. Since 1.2.1 the service notes that by itself while apps
+  are frozen: a `bus connections` line in `savestate doctor` gives the most connections
+  it saw and who held them, and `savestate log` has a `message bus: … connections` line.
 - **Messages for paused apps pile up** until they fill the bus's allowance, after which it
   disconnects programs that are still working, KWin included. Since 1.1.5 the service
   lets a paused app read its messages when they pile up (`drain` lines in

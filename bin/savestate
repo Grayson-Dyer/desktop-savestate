@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.2.0
+VERSION=1.2.1
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -99,7 +99,7 @@ doctor() {
     bad "KWin script copy" "an old copy in ~/.local/share/kwin/scripts overrides the package's"
   fi
   /usr/bin/python3 -I - <<'PYDOC' 2>/dev/null || bad "service report" "no answer (is it running?)"
-import json, dbus
+import json, time, dbus
 r = json.loads(dbus.SessionBus().get_object("local.savestate", "/local/savestate")
                .Doctor(dbus_interface="local.savestate"))
 def line(ok, name, text):
@@ -138,6 +138,11 @@ if b:   # dbus-broker ends the session if it runs out of open files
         line(None, "bus open files", f"{used}: low limit, see savestate log (most connections: {most})")
     else:
         line(True, "bus open files", f"{used} (most connections: {most})")
+pk = r.get("bus_peak")
+if pk:   # far more connections than a desktop needs, at some point since the service started
+    most = ", ".join(f"{prog} {n}" for prog, n in pk["top"])
+    line(None, "bus connections", f"up to {pk['n']} at {time.strftime('%H:%M', time.localtime(pk['at']))} "
+         f"(most: {most}): a program holding hundreds is leaking them")
 PYDOC
   mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
   case "${mode:-restorePreviousLogout}" in

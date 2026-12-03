@@ -6,6 +6,24 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-02
+
+### Fixed
+- **A session crash could also cost you your window layout.** After the crash behind
+  1.1.6, the service restarted in a session with no KWin, and when you logged in again it
+  saved "no windows" over the layout saved during the session, so the next login had
+  nothing to put back. A service that hasn't had a window report from KWin since it
+  started now leaves the saved layout alone (the log says "kept the saved layout").
+
+### Added
+- **The service names a program that leaks bus connections.** While anything is frozen
+  it notes when the session bus has far more connections than a desktop needs (300 or
+  more; Plasma uses about 50 to 100) and which programs hold the most: in `savestate log`
+  ("message bus: … connections", and again at every 100 more) and on a new `bus
+  connections` line in `savestate doctor`. It uses the bus figures the message-bus watch
+  reads anyway. A program leaking connections is what ran the bus out of open files in the
+  report behind 1.1.6.
+
 ## [1.2.0] - 2026-12-02
 
 Lighter on the machine, for gaming and heavy workstation use. Everything works as before.
@@ -243,7 +261,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.1
 [1.2.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.0
 [1.1.6]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.6
 [1.1.5]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.5

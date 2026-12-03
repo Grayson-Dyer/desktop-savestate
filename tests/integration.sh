@@ -156,6 +156,13 @@ ok 'grep -q "restore Floorp for desktop 1 (your own profile)" $T/log' "logged wh
 stop_service
 unset SAVESTATE_FLOORP_LAUNCHER
 
+# 15. After the session crashed, the service restarts in a session with no KWin and is
+#     stopped when you log in again: having seen no windows, it keeps the saved layout
+write_layout; C=$(md5sum < $LAYOUT)
+start_service; stop_service
+ok '[ "$(md5sum < $LAYOUT)" = "$C" ]' "no window reports since it started: the saved layout is kept"
+ok 'grep -q "^kept the saved layout: no windows reported since the service started" $T/log' "and the log says so"
+
 ok '! grep -qE "Traceback|\[error\]" $T/log' "no errors in the service log"
 stop_kwin
 echo "--- savestate doctor (inside the test bus: no systemd, no pacman here):"; sed 's/^/    /' $T/doctor

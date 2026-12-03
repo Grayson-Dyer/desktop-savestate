@@ -208,7 +208,9 @@ the same way. Save important work as usual, or hibernate.
   soft limit to 16384 with `prlimit` (allowed for your own processes, up to their hard
   limit), the value dbus-broker's own system-bus unit sets. `tests/bus_watch.sh` also
   shows a bus with a low limit dying from 300 connections, and surviving them with the
-  service running.
+  service running. From the same `GetStats` figures the bus watch reads anyway, the
+  service notes when there are 300 connections or more (Plasma uses about 50 to 100):
+  the most it saw and the programs holding them, for the log and `savestate doctor`.
 
 See [`man savestate`](../man/savestate.1) for every command and setting, and the
 [FAQ](faq.md) for specific situations.

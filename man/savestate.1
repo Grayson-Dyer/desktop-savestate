@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.2.0" "User Commands"
+.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.2.1" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -261,7 +261,11 @@ program and keeps the 1024 that systemd gives user services, and up to at least 
 enough. So the service raises the session bus's limit to 16384, the value dbus\-broker
 uses for the system bus, as soon as it starts; no restart or logout is needed.
 \fBsavestate doctor\fR shows the bus's connections and open files on its \(lqbus open
-files\(rq line, with the programs holding the most connections.
+files\(rq line, with the programs holding the most connections. A program that keeps
+opening connections without closing them is what uses those files up, so while anything
+is frozen the service also notes when there are far more connections than a desktop needs
+(300 or more): the most there were, when, and which programs held them, on a \(lqbus
+connections\(rq line in \fBsavestate doctor\fR and a \fBmessage bus\fR line in the log.
 .SH GPU WORK AND LONG JOBS
 .IP \(bu 2
 GPU jobs (image generators such as Stable Diffusion, local language models, renders,
