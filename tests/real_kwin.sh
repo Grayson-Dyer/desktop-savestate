@@ -18,6 +18,14 @@ fi
 export QT_FORCE_STDERR_LOGGING=1   # KWin's messages (and our script's errors) into its log, not the journal
 FAILS=0
 ok() { if eval "$1"; then echo "  ok    $2"; else echo "  FAIL  $2"; FAILS=$((FAILS+1)); fi; }
+ok_within() {   # ok_within SECONDS CONDITION DESCRIPTION: ok as soon as CONDITION holds
+  local end=$((SECONDS + $1))
+  until eval "$2" 2>/dev/null; do
+    [ "$SECONDS" -lt "$end" ] || { echo "  FAIL  $3"; FAILS=$((FAILS+1)); return 1; }
+    sleep 0.2
+  done
+  echo "  ok    $3"
+}
 kwin() { busctl --user "$@"; }
 VDM=(org.kde.KWin /VirtualDesktopManager org.kde.KWin.VirtualDesktopManager)
 # what the script last reported about one window: python reads the stand-in's log
@@ -40,40 +48,37 @@ if ! "$KWIN" --version >/dev/null 2>&1; then cp "$KWIN" "$T/kwin_wayland"; KWIN=
 QT_MESSAGE_PATTERN='[%{time process}] %{if-category}%{category}: %{endif}%{message}' \
 KWIN_COMPOSE=Q "$KWIN" --virtual --no-lockscreen --no-global-shortcuts --width 1024 --height 768 \
   --socket wayland-savestate > "$T/kwin.log" 2>&1 & KW=$!
-for _ in $(seq 150); do kwin status org.kde.KWin >/dev/null 2>&1 && break; sleep 0.1; done
-ok 'kwin status org.kde.KWin >/dev/null 2>&1' "KWin starts (virtual screen)"
+ok_within 15 'kwin status org.kde.KWin >/dev/null' "KWin starts (virtual screen)"
 kwin call "${VDM[@]}" createDesktop us 1 "Desktop 2" >/dev/null
 D2=$(kwin --json=short get-property "${VDM[@]}" desktops | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][1][1])')
 ok '[ -n "$D2" ]' "two virtual desktops"
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$PWD/kwin/contents/code/main.js" desktop-savestate >/dev/null
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
-sleep 1.5
-ok 'grep -q "^\[\"Update\"" "$T/calls"' "the script loads and reports to the service"
-ok 'report 0 "u.get(\"script\") == 3 and u.get(\"current\") == \"Desktop 1\""' "its reports say what script it is and where you are"
+ok_within 10 'grep -q "^\[\"Update\"" "$T/calls"' "the script loads and reports to the service"
+ok_within 5 'report 0 "u.get(\"script\") == 3 and u.get(\"current\") == \"Desktop 1\""' "its reports say what script it is and where you are"
 
 # A window opens while the service is putting windows back: it belongs on Desktop 2
 echo "$D2" > "$T/place"
 cat > "$T/window.qml" <<'QMLEOF'
 import QtQuick
 import QtQuick.Window
-Window {
-    id: win
-    width: 320; height: 200; visible: true; title: "savestate test window"
-    Timer { interval: 7000; running: true; onTriggered: win.visibility = Window.FullScreen }
-}
+Window { width: 320; height: 200; visible: true; title: "savestate test window" }
 QMLEOF
 WAYLAND_DISPLAY=wayland-savestate QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software "$QML" "$T/window.qml" > "$T/app.log" 2>&1 & APP=$!
-sleep 3
-ok 'grep "^\[\"Place\"" "$T/calls" | grep -q "\[\"Place\", $APP,"' "it asks where a newly opened window belongs"
-ok 'report $APP "w and w[7] == [\"$D2\"] and not w[1] and w[2] == \"Desktop 2\""' "and moves it to Desktop 2 when told"
+ok_within 15 'grep "^\[\"Place\"" "$T/calls" | grep -q "\[\"Place\", $APP,"' "it asks where a newly opened window belongs"
+ok_within 10 'report $APP "w and w[7] == [\"$D2\"] and not w[1] and w[2] == \"Desktop 2\""' "and moves it to Desktop 2 when told"
 echo "done" > "$T/place"
 # Switching desktops is reported, and the window is on screen there
 kwin set-property "${VDM[@]}" current s "$D2"
-sleep 1
-ok 'report $APP "u[\"current\"] == \"Desktop 2\" and w[1]"' "a desktop switch is reported"
-# The window goes fullscreen by itself after 7 s (like a game starting)
-sleep 4.5
-ok 'report $APP "w[6] is True"' "a window going fullscreen is reported"
+ok_within 10 'report $APP "u[\"current\"] == \"Desktop 2\" and w[1]"' "a desktop switch is reported"
+# The window goes fullscreen (like a game starting): a second script does it
+cat > "$T/fullscreen.js" <<'JSEOF'
+for (const w of workspace.windowList())
+    if (w.caption === "savestate test window") w.fullScreen = true;
+JSEOF
+kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$T/fullscreen.js" savestate-test-fullscreen >/dev/null
+kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
+ok_within 10 'report $APP "w[6] is True"' "a window going fullscreen is reported"
 
 ok '! grep -E "main\.js:[0-9]+" "$T/kwin.log"' "no errors from the script"
 ok 'kill -0 $KW' "KWin is still running"
