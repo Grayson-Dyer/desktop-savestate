@@ -63,8 +63,8 @@ jobs:
 
       - name: Install KWin, Plasma, the widget viewer and Python D-Bus
         run: |
-          pacman -Syu --noconfirm --needed kwin plasma-workspace plasma5support plasma-sdk \
-            qt6-declarative qt6-wayland python-dbus python-gobject dbus
+          pacman -Syu --noconfirm --needed kwin plasma-workspace plasma-desktop plasma5support \
+            plasma-sdk qt6-declarative qt6-wayland python-dbus python-gobject dbus
           useradd -m tester
           chown -R tester .
 
@@ -72,6 +72,7 @@ jobs:
         run: su tester -c tests/plasma_widget.sh
 
       - name: KWin script in a real KWin (virtual screen)
+        if: ${{ !cancelled() }}
         run: su tester -c tests/real_kwin.sh
 
   package:

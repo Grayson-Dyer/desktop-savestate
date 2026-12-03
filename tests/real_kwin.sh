@@ -15,6 +15,7 @@ if [ -z "${INSIDE_BUS:-}" ]; then
   mkdir -p "$HOME"; mkdir -m 700 "$XDG_RUNTIME_DIR"
   exec dbus-run-session -- "$0" "$@"
 fi
+export QT_FORCE_STDERR_LOGGING=1   # KWin's messages (and our script's errors) into its log, not the journal
 FAILS=0
 ok() { if eval "$1"; then echo "  ok    $2"; else echo "  FAIL  $2"; FAILS=$((FAILS+1)); fi; }
 kwin() { busctl --user "$@"; }
@@ -68,6 +69,8 @@ ok 'report $APP "u[\"current\"] == \"Desktop 2\" and w[1]"' "a desktop switch is
 # The window goes fullscreen by itself after 7 s (like a game starting)
 sleep 4.5
 ok 'report $APP "w[6] is True"' "a window going fullscreen is reported"
+
+ok '! grep -E "main\.js:[0-9]+" "$T/kwin.log"' "no errors from the script"
 
 kill "$APP" "$KW" "$FS" 2>/dev/null; wait 2>/dev/null
 if [ "$FAILS" != 0 ]; then
