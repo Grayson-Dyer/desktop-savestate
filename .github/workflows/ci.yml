@@ -73,7 +73,7 @@ jobs:
 
       - name: KWin script in a real KWin (virtual screen)
         if: ${{ !cancelled() }}
-        run: su tester -c tests/real_kwin.sh
+        run: su tester -c "VERBOSE=1 tests/real_kwin.sh"
 
   package:
     name: Build Arch package

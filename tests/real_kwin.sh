@@ -37,6 +37,7 @@ PLACE_FILE=$T/place python3 tests/fake_service.py "$T/calls" & FS=$!
 # grant: then the kernel refuses to run it at all, and a copy (without it) runs instead
 KWIN=$(command -v kwin_wayland)
 if ! "$KWIN" --version >/dev/null 2>&1; then cp "$KWIN" "$T/kwin_wayland"; KWIN=$T/kwin_wayland; fi
+QT_MESSAGE_PATTERN='[%{time process}] %{if-category}%{category}: %{endif}%{message}' \
 KWIN_COMPOSE=Q "$KWIN" --virtual --no-lockscreen --no-global-shortcuts --width 1024 --height 768 \
   --socket wayland-savestate > "$T/kwin.log" 2>&1 & KW=$!
 for _ in $(seq 150); do kwin status org.kde.KWin >/dev/null 2>&1 && break; sleep 0.1; done
@@ -75,9 +76,10 @@ sleep 4.5
 ok 'report $APP "w[6] is True"' "a window going fullscreen is reported"
 
 ok '! grep -E "main\.js:[0-9]+" "$T/kwin.log"' "no errors from the script"
+ok 'kill -0 $KW' "KWin is still running"
 
 kill "$APP" "$KW" "$FS" 2>/dev/null; wait 2>/dev/null
-if [ "$FAILS" != 0 ]; then
+if [ "$FAILS" != 0 ] || [ -n "${VERBOSE:-}" ]; then
   echo "--- stand-in's log:"; sed 's/^/    /' "$T/calls" | cut -c1-300 | tail -20
   echo "--- KWin's log:"; sed 's/^/    /' "$T/kwin.log" | tail -30
   echo "--- window's log:"; sed 's/^/    /' "$T/app.log" | tail -10

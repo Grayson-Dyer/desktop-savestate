@@ -33,7 +33,8 @@ OVERVIEW = {
 
 def note(method, *args):
     with open(LOG, "a") as f:
-        f.write(json.dumps([method] + [a if isinstance(a, (bool, int, float)) else str(a) for a in args]) + "\n")
+        f.write(json.dumps([method] + [a if isinstance(a, (bool, int, float, dict, list)) else str(a)
+                                       for a in args]) + "\n")
 
 
 class Fake(dbus.service.Object):

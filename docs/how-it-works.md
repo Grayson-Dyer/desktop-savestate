@@ -203,17 +203,19 @@ the same way. Save important work as usual, or hibernate.
   at least 10 s, `swap-first` rules first) until free RAM is 5% of RAM above the line. A
   fullscreen window on the current desktop, reported by the KWin script, raises the line
   to `SAVESTATE_GAME_KEEP_FREE` and triggers a look at once. The reason to act early:
-  memory freed by the kernel at the last moment is freed by the program asking for it
-  (direct reclaim), compressing into zram in its own time, which a game feels as dropped
-  frames; in a test on a 2-core VM, a game loading 2.5 GB while a 5 GB app sat frozen
-  missed 35 to 41% of its loading frames that way, against 0 to 1% with the early move.
+  memory the kernel frees at the last moment is freed by the program asking for it
+  (direct reclaim), which spends its own time compressing other memory into zram, and a
+  game feels that as dropped frames. In a test on a 2-core VM, a game loading 2.5 GB
+  while a 5 GB app sat frozen missed 35 to 41% of its loading frames that way, against 0
+  to 1% with the early move.
 - Rules (`rules.txt`) are read like the never-freeze list, again only when the file
   changes: `keep-in-ram` takes an app out of the moves, `swap-first` puts it first and
   skips the 10 s wait, `swap-after` plans a move by time, and `freeze-after` replaces the
   freeze delay for that app (the recheck timer is set for the soonest wait).
 - The panel widget asks the service for an `Overview` (frozen apps, memory, free RAM) with
   one `busctl` call when Plasma starts, when you hover over it, and every 2 s while it's
-  open; its buttons run `savestate rule` and the service's `KeepRunning`.
+  open (every 10 s if it's on the desktop rather than in a panel); its buttons run
+  `savestate rule` and the service's `KeepRunning`.
 - App launches are watched through systemd's `UnitNew` signal to wake a frozen copy of the
   same app.
 - While anything is frozen, the service reads the message bus's own figures every 15
