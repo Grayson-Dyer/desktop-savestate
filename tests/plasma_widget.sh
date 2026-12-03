@@ -28,8 +28,10 @@ view "$T/with.log"
 ok '! qml_trouble "$T/with.log"' "runs with the service answering: three apps listed, no QML errors"
 ok 'grep -q "^\[\"Overview\"\]" "$T/calls"' "it asked the service for its overview"
 kill "$FS" 2>/dev/null
-for f in alone with; do
-  if qml_trouble "$T/$f.log" >/dev/null; then echo "--- $f.log:"; sed 's/^/    /' "$T/$f.log" | head -40; fi
-done
+if [ "$FAILS" != 0 ] || [ -n "${VERBOSE:-}" ]; then
+  kpackagetool6 --type Plasma/Applet --show local.savestate.widget 2>&1 | sed 's/^/    /'
+  for f in alone with; do echo "--- $f.log:"; grep -v "^dbus-daemon\|portal" "$T/$f.log" | sed 's/^/    /' | head -60; done
+  echo "--- stand-in's log:"; sed 's/^/    /' "$T/calls"
+fi
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

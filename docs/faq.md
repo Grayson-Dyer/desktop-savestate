@@ -28,8 +28,8 @@ See [How freezing works](how-it-works.md#what-a-frozen-program-notices).
 
 No. Apps you are using run exactly as before. Freezing and unfreezing are instant. The
 only delay you may notice is a short hitch when you return to an app whose memory was
-moved to swap after it had been frozen for a while; set `SAVESTATE_RECLAIM_AFTER=0` with
-`savestate settings` if you'd rather keep everything in RAM. Moving that memory runs at
+moved to swap, which only happens when RAM ran low (`savestate settings` changes when; a
+`keep-in-ram` rule exempts one app, see `savestate rules`). Moving that memory runs at
 idle CPU priority, so it only uses CPU time nothing else wants: a game you're playing
 meanwhile isn't slowed down by it.
 
@@ -146,10 +146,33 @@ that's being restored, if the same app had a window on another desktop last time
 terminals with generic titles, say). Move it back with right-click on its title bar → Move
 to Desktop; once `savestate doctor` says the restore has finished, nothing is moved.
 
+### Can I keep one app instant to come back to, or let one run a bit longer?
+
+Yes, with a rule (`savestate rules`, or `savestate rule add APP SETTING`):
+
+```
+code        keep-in-ram         # frozen, but never moved to swap
+floorp      swap-first          # when RAM runs low, this one goes first
+thunderbird freeze-after=10m    # keeps running 10 minutes after you leave its desktop
+```
+
+The panel widget has buttons for "keep in RAM" and "keep running" too.
+
+### Will it make my game stutter by freeing RAM?
+
+No, that's what it avoids. When memory runs out, the kernel makes whatever program is
+asking for more wait while it frees some, and a game feels that as stutter. Desktop Save
+States frees memory early instead: as soon as free RAM drops below a quarter of it (half
+while a fullscreen window like a game is on screen), it moves frozen apps to swap in the
+background, at idle CPU priority, so the room is there before the game needs it. In
+testing, a game loading a level while memory ran short missed 35 to 41% of its frames
+when the kernel freed memory at the last moment, and 0 to 1% with frozen apps moved early.
+
 ### How much does Desktop Save States itself use?
 
 Almost nothing: a small Python service (about 20 MB of RAM) that sleeps until you switch
-desktops or open a window. While apps are frozen it wakes every 15 seconds to look at the
+desktops or open a window. While apps are frozen it looks at free RAM every few seconds
+(a tiny read, and not at all once everything frozen is in swap) and wakes every 15 seconds to look at the
 message bus, for a few milliseconds. The KWin script only runs when windows or desktops
 change, and sends one report per burst of changes.
 

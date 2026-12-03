@@ -6,6 +6,54 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-03
+
+### Changed
+- **Frozen apps move to swap only when RAM runs low** (`SAVESTATE_SWAP_WHEN=low-ram`, the
+  new default). While there's room they stay in RAM, so coming back is instant (a 5 GB app
+  came back in 0.2 s instead of 3.2 s in testing) and no CPU goes into compressing and
+  decompressing memory nobody needed. Once free RAM drops below `SAVESTATE_KEEP_FREE` (25%
+  of it), frozen apps move to swap, biggest first, until it's 5% of RAM above that line.
+  It happens early, before anything has to wait for memory. Left to the kernel, freeing
+  memory at the last moment stalls the program asking for it: in testing, a game loading
+  a level missed 35 to 41% of its frames (up to 95% while using every core) and froze for
+  up to 361 ms; moving frozen apps early kept it at 0 to 1%.
+- **Ready for games:** while a fullscreen window is on screen, more is kept free
+  (`SAVESTATE_GAME_KEEP_FREE`, 50%), and the service looks at free RAM the moment it
+  appears, so the room is there before the game loads. The KWin script now reports
+  windows going fullscreen.
+- Moving an app to swap uses up to 4 processes at once (a quarter of the CPU threads),
+  each at idle CPU priority, sharing a big app's work. Free RAM is only looked at while a
+  frozen app could still move: every 10 s while there's plenty, every second when it's
+  close, and not at all otherwise.
+- The old way stays available: `SAVESTATE_SWAP_WHEN=frozen` (after
+  `SAVESTATE_RECLAIM_AFTER` seconds frozen) or `never`. Settings from before 1.3 keep
+  meaning what they did: `SAVESTATE_RECLAIM_AFTER=0` is never, and a delay other than 120
+  is `frozen`.
+
+### Added
+- **Rules for single apps** (`savestate rules`, `~/.config/desktop-savestate/rules.txt`):
+  `keep-in-ram` (frozen, but never moved to swap: always instant to come back to),
+  `swap-first`, `swap-after=10m` (move it whatever RAM there is), and `freeze-after=5m`
+  (a longer wait before freezing, e.g. so a chat app still rings). `savestate rule
+  add|remove APP SETTING` changes one without an editor. `savestate why` shows them.
+- **A panel widget** (Add Widgets > Desktop Save States): frozen apps with their desktop,
+  time frozen and memory in RAM and swap, free RAM, buttons to keep an app running (like
+  Meta+K) or in RAM, and a switch to pause freezing (or middle-click the icon). It costs
+  nothing while closed.
+- **The session bus gets room for 16384 open files from the moment it starts** (a
+  systemd setting for `dbus-broker.service`, from your next login on). The service still
+  raises the limit of a bus that's already running.
+- `savestate status` and `doctor` say when frozen apps move to swap and how much RAM is
+  free; `doctor` lists app rules and notices a KWin script from before 1.3.
+- The project logo is installed as the `desktop-savestate` icon.
+- CI runs the panel widget in real Plasma 6 and the KWin script in a real KWin (virtual
+  screen): it must report windows and desktop switches, put a reopened window back on
+  its desktop when told, and report a window going fullscreen.
+
+### Fixed
+- With `SAVESTATE_SWAP_WHEN=frozen`, `SAVESTATE_RECLAIM_AFTER=0` still means never.
+
 ## [1.2.1] - 2026-12-02
 
 ### Fixed
@@ -261,7 +309,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.0
 [1.2.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.1
 [1.2.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.0
 [1.1.6]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.1.6

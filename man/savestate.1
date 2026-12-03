@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-02" "desktop\-savestate 1.2.1" "User Commands"
+.TH SAVESTATE 1 "2026-12-03" "desktop\-savestate 1.3.0" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -11,8 +11,9 @@ Shortcut: \fBMeta+K\fR on any window toggles \(lqkeep this app running\(rq.
 When you switch away from a desktop, the apps on it are paused after a short delay:
 they use no CPU and do no GPU work, and they stay exactly where they were (mid\-video,
 mid\-game, cursor in place). When you switch back they continue from that exact
-moment, instantly. Apps that stay paused for a while also have their memory moved into
-compressed swap, so they stop taking up RAM.
+moment, instantly. When RAM runs low, paused apps' memory moves into compressed swap,
+biggest first and before anything you're using has to wait for memory; while there's
+room, they stay in RAM and coming back is always instant.
 .PP
 Everything runs natively; there is no virtual machine and no performance cost for the
 apps you are using. Pausing uses the Linux cgroup v2 freezer, the same mechanism as
@@ -25,7 +26,9 @@ a KWin script that reports which windows are on which desktop,
 a small background service (\fBdesktop\-savestate.service\fR, a systemd user service)
 that freezes and unfreezes apps,
 .IP \(bu 2
-the \fBsavestate\fR command, to see and control what it does.
+the \fBsavestate\fR command, to see and control what it does,
+.IP \(bu 2
+an optional panel widget showing what's paused (see \fBPANEL WIDGET\fR).
 .PP
 It starts automatically every time you log in.
 .SH WHAT GETS FROZEN
@@ -58,8 +61,8 @@ you are on any of them. See \fBFLOORP\fR for giving each desktop its own browser
 .B savestate
 .TQ
 .B savestate status
-Show whether it is running, which apps are frozen, and how much memory each one has in
-RAM and in swap.
+Show whether it is running, when frozen apps move to swap and how much RAM is free,
+which apps are frozen, and how much memory each one has in RAM and in swap.
 .TP
 .B savestate why
 Explain, for every app with a window, whether it is frozen and why (has a window on
@@ -87,8 +90,19 @@ Edit the never\-freeze list in your editor (\fB$EDITOR\fR, default \fBnano\fR). 
 per line; an app is protected if its name contains that word (case does not matter).
 See the names with \fBsavestate why\fR or \fBsystemctl \-\-user list\-units \-\-type=scope\fR.
 .TP
+.B savestate rules
+Edit the rules for single apps (see \fBAPP RULES\fR). They apply as soon as you save.
+.TP
+.BI "savestate rule add" " APP SETTING"
+.TQ
+.BI "savestate rule remove" " APP SETTING"
+Add or remove one setting for one app in the rules file without opening an editor, e.g.
+\fBsavestate rule add code keep\-in\-ram\fR. Adding replaces a setting of the same kind
+for that app; removing needs only the kind (\fBswap\-after\fR, not \fBswap\-after=10m\fR).
+The panel widget uses this.
+.TP
 .B savestate settings
-Edit the timing settings (see \fBSETTINGS\fR); the service restarts when you save.
+Edit the settings (see \fBSETTINGS\fR); the service restarts when you save.
 .TP
 .B savestate log
 Watch what it does, live: every freeze, thaw, swap and wake\-up.
@@ -122,6 +136,48 @@ Show the version.
 .TP
 .B savestate help
 Short command summary.
+.SH APP RULES
+\fI~/.config/desktop\-savestate/rules.txt\fR (edit with \fBsavestate rules\fR) changes how
+single apps are treated. One app per line: a word, matched against the app's name like
+the never\-freeze list (case does not matter; see the names in the APP column of
+\fBsavestate why\fR), then one or more settings:
+.TP
+.B keep\-in\-ram
+Freeze it, but never move it to swap, so coming back to it is always instant.
+.TP
+.B swap\-first
+When RAM runs low, move this app to swap before the others (and without the usual
+10 second wait after it freezes).
+.TP
+.BI swap\-after= TIME
+Move it to swap once it has been frozen this long, whether RAM is needed or not.
+.TP
+.BI freeze\-after= TIME
+When you leave its desktop, wait this long before freezing it, instead of
+\fBSAVESTATE_FREEZE_DELAY\fR: a chat app can still ring for a while, a download can
+finish.
+.PP
+Times are like \fB30s\fR, \fB5m\fR, \fB1h\fR, or plain seconds. When several lines match an
+app they all count, and later lines win. Example:
+.RS 4
+.EX
+code        keep\-in\-ram
+floorp      swap\-first
+thunderbird freeze\-after=10m
+.EE
+.RE
+.PP
+Unknown settings are named in \fBsavestate log\fR. Apps on the never\-freeze list are
+never frozen, whatever their rules say.
+.SH PANEL WIDGET
+Right\-click your panel, choose \fBAdd Widgets\fR, and search for \fBDesktop Save States\fR.
+It lists the frozen apps, biggest first, with their desktop, how long they've been frozen,
+and their memory in RAM and in swap, plus how much RAM is free. Per app, one button keeps
+it running until it closes (like Meta+K) and one keeps it in RAM (a \fBkeep\-in\-ram\fR
+rule). The switch at the top turns freezing off and on (\fBsavestate pause\fR and
+\fBresume\fR); middle\-clicking the icon does the same. It costs nothing while closed: the
+service is asked when Plasma starts, when you hover over the icon, and every 2 seconds
+while it's open. If it isn't listed yet, log out and back in once.
 .SH KEYBOARD SHORTCUT
 .TP
 .B Meta+K
@@ -191,6 +247,12 @@ running in the background.
 .IP \(bu 2
 A frozen game keeps its video memory (VRAM). Freezing several large games at once can
 fill the GPU's memory.
+.IP \(bu 2
+While a fullscreen window (usually a game) is on screen, the service keeps more RAM
+free (\fBSAVESTATE_GAME_KEEP_FREE\fR, half of it by default): frozen apps on other desktops
+move to swap as soon as free RAM drops below that, in the background at idle priority,
+so the room is there before the game loads its next level. A game never waits for the
+kernel to free memory in the middle of a frame.
 .SH CALLS, SCRIPTS AND SERVERS
 .IP \(bu 2
 Vesktop/Discord is on the never\-freeze list, so calls never drop. Discord running in a
@@ -222,13 +284,20 @@ Where a frozen app's data lives:
 Unchanged: memory in RAM, GPU memory in VRAM. No CPU is used and no new work is sent to
 the GPU.
 .TP
-.B Frozen longer than SAVESTATE_RECLAIM_AFTER (120 s)
-Its normal memory is moved to swap at idle priority: only CPU time nothing else wants is
-used for it, so a game you play meanwhile isn't slowed down. With zram (CachyOS's default) that
-means compressed memory, still in RAM but typically two to three times smaller; only if
-zram fills up does anything go to a disk swap partition. File data it had cached is
-dropped and read again from disk when needed. \fBGPU memory is never moved\fR: a frozen
-game or AI tool keeps all the VRAM it had.
+.B Frozen, and RAM runs low
+When free RAM drops below \fBSAVESTATE_KEEP_FREE\fR (a quarter of it by default, half
+while a fullscreen window is on screen), frozen apps' normal memory moves to swap, the
+biggest first, until free RAM is back above that line plus 5% of RAM. It's done at idle
+priority by up to four helper processes (\fBsavestate\-swap\fR in \fBtop\fR): only CPU time
+nothing else wants is used, so a game you play meanwhile isn't slowed down, and it's done
+early, before anything has to wait for memory (left to the kernel, freeing memory at the
+last moment makes the program asking for it wait, which a game feels as stutter). An app
+frozen less than 10 seconds waits its turn, and switching back to an app stops its move at
+once. With zram (CachyOS's default) swap means compressed memory, still in RAM but
+typically two to three times smaller; only if zram fills up does anything go to a disk
+swap partition. File data it had cached is dropped and read again from disk when needed.
+\fBGPU memory is never moved\fR: a frozen game or AI tool keeps all the VRAM it had.
+While RAM is plentiful nothing is moved, so coming back is instant.
 .TP
 .B Hibernated
 Everything in RAM (compressed swap included) is written to the disk swap partition, and
@@ -236,7 +305,7 @@ VRAM is saved by the GPU driver if it is configured to. This is the only state t
 survives a power\-off.
 .PP
 Coming back is instant. Memory that was moved to swap is decompressed the moment the app
-touches it, which can cause a short hitch. \fBsavestate\fR shows each frozen app's memory
+touches it, which can cause a short hitch (about a second for a few gigabytes). \fBsavestate\fR shows each frozen app's memory
 in RAM and in swap.
 .PP
 From the inside a frozen app notices nothing except that the clock jumped forward.
@@ -258,8 +327,10 @@ shows this on its \(lqmessage bus\(rq line, and the log on its \fBdrain\fR lines
 The bus can also run out of open files. dbus\-broker uses two for each connected
 program and keeps the 1024 that systemd gives user services, and up to at least version
 37 it then exits, which ends the session (its issue #435): about 500 connections are
-enough. So the service raises the session bus's limit to 16384, the value dbus\-broker
-uses for the system bus, as soon as it starts; no restart or logout is needed.
+enough. So the package gives the session bus 16384 from the moment it starts (a
+systemd setting for \fBdbus\-broker.service\fR, from your next login on), the value
+dbus\-broker uses for the system bus, and the service raises the limit of a bus that's
+already running as soon as it starts.
 \fBsavestate doctor\fR shows the bus's connections and open files on its \(lqbus open
 files\(rq line, with the programs holding the most connections. A program that keeps
 opening connections without closing them is what uses those files up, so while anything
@@ -327,8 +398,22 @@ them, first.
 Seconds after an app's last window leaves your desktop before it is frozen. Gives apps
 time to close menus and fullscreen transitions. Unfreezing is always instant.
 .TP
+.B SAVESTATE_SWAP_WHEN=low\-ram
+When frozen apps' memory moves to swap: \fBlow\-ram\fR, only when free RAM drops below
+\fBSAVESTATE_KEEP_FREE\fR (see \fBHOW FREEZING WORKS\fR); \fBfrozen\fR, once an app has been
+frozen \fBSAVESTATE_RECLAIM_AFTER\fR seconds, needed or not (how it worked before 1.3);
+\fBnever\fR (rules can still name apps to move). Settings from before 1.3 keep working:
+\fBSAVESTATE_RECLAIM_AFTER=0\fR means never, and a delay other than 120 means
+\fBfrozen\fR.
+.TP
+.B SAVESTATE_KEEP_FREE=25
+Percent of RAM to keep free (\fBlow\-ram\fR).
+.TP
+.B SAVESTATE_GAME_KEEP_FREE=50
+Percent of RAM to keep free while a fullscreen window is on screen (\fBlow\-ram\fR).
+.TP
 .B SAVESTATE_RECLAIM_AFTER=120
-Seconds an app stays frozen before its memory moves to swap. 0 turns this off.
+Seconds an app stays frozen before its memory moves to swap (\fBfrozen\fR). 0 = never.
 .TP
 .B SAVESTATE_RESTORE_LAYOUT=1
 Desktop memory: put reopened windows back on their desktops after a restart, and
@@ -339,7 +424,10 @@ reopen every desktop's Floorp. 0 turns this off.
 Your never\-freeze list (created from the default on first start).
 .TP
 .I ~/.config/desktop\-savestate/settings.conf
-Your timing settings.
+Your settings.
+.TP
+.I ~/.config/desktop\-savestate/rules.txt
+Your rules for single apps (see \fBAPP RULES\fR).
 .TP
 .I ~/.config/desktop\-savestate/layout.json
 Which desktop each window is on (desktop memory).
@@ -359,7 +447,13 @@ Present while \fBfloorp\-setup\fR has put \fBfloorp\fR on Plasma's Ignored appli
 \fBfloorp\-undo\fR takes it off again.
 .TP
 .I /usr/share/desktop\-savestate/
-Default never\-freeze list and settings template.
+Default never\-freeze list, settings and rules templates.
+.TP
+.I /usr/share/plasma/plasmoids/local.savestate.widget/
+The panel widget.
+.TP
+.I /usr/lib/systemd/user/dbus\-broker.service.d/desktop\-savestate.conf
+Room for 16384 open files on your session's message bus.
 .TP
 .I /usr/lib/desktop\-savestate/
 The background service and the Floorp setup helper.

@@ -16,7 +16,7 @@
 <text x="271" y="180" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">GPU memory: kept</text>
 <rect x="492" y="72" width="185" height="150" rx="12" fill="#f6f8fa" stroke="#0e7490" stroke-width="2"/>
 <path d="M492,84 a12,12 0 0 1 12,-12 h161 a12,12 0 0 1 12,12 v24 h-185 z" fill="#0e7490"/>
-<text x="584.5" y="97" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#ffffff">Frozen 2+ min</text>
+<text x="584.5" y="97" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#ffffff">Frozen, RAM low</text>
 <text x="506" y="134" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">CPU: none</text>
 <text x="506" y="157" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">Memory: compressed</text>
 <text x="506" y="180" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328" xml:space="preserve">  in swap (zram)</text>
@@ -31,7 +31,7 @@
 <line x1="211" y1="147.0" x2="253" y2="147.0" stroke="#57606a" stroke-width="2.5" marker-end="url(#ah)"/>
 <text x="232.0" y="62" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#57606a">2 s away</text>
 <line x1="446" y1="147.0" x2="488" y2="147.0" stroke="#57606a" stroke-width="2.5" marker-end="url(#ah)"/>
-<text x="467.0" y="62" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#57606a">2 minutes</text>
+<text x="467.0" y="62" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#57606a">RAM runs low</text>
 <line x1="681" y1="147.0" x2="723" y2="147.0" stroke="#57606a" stroke-width="2.5" marker-end="url(#ah)" stroke-dasharray="5 4"/>
 <text x="702.0" y="62" text-anchor="middle" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" font-weight="600" fill="#57606a">hibernate</text>
 <path d="M584.5,226 v26 H114.5 v-24" fill="none" stroke="#16a34a" stroke-width="2.5" marker-end="url(#ah)"/>

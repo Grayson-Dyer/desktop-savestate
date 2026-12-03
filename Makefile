@@ -17,6 +17,9 @@ install:
 	install -Dm644 share/never-freeze.txt       $(DESTDIR)$(PREFIX)/share/$(PKG)/never-freeze.txt
 	install -Dm644 share/settings.conf          $(DESTDIR)$(PREFIX)/share/$(PKG)/settings.conf
 	install -Dm644 share/rules.txt              $(DESTDIR)$(PREFIX)/share/$(PKG)/rules.txt
+	install -Dm644 plasmoid/metadata.json      $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/metadata.json
+	install -Dm644 plasmoid/contents/ui/main.qml $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/contents/ui/main.qml
+	install -Dm644 assets/logo.svg              $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/desktop-savestate.svg
 	install -Dm644 man/savestate.1              $(DESTDIR)$(PREFIX)/share/man/man1/savestate.1
 	install -Dm644 completions/savestate.fish   $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/savestate.fish
 	install -Dm644 completions/savestate.bash   $(DESTDIR)$(PREFIX)/share/bash-completion/completions/savestate
@@ -32,6 +35,7 @@ test:
 	python3 tests/test_daemon.py
 	tests/launcher.sh
 	tests/floorp_setup.sh
+	tests/cli.sh
 	@if command -v node >/dev/null; then node tests/sim_kwin.js; else echo "(node not installed: skipped KWin script simulation)"; fi
 
 # The real service on private D-Bus sessions (needs python-dbus, python-gobject, dbus;
