@@ -22,6 +22,7 @@ for tool in dbus-broker-launch systemd-socket-activate; do
   command -v "$tool" >/dev/null || { echo "skipped: $tool isn't installed"; exit 0; }
 done
 [ -S /run/systemd/journal/socket ] || { echo "skipped: dbus-broker-launch needs the journal"; exit 0; }
+dbus-broker --version 2>/dev/null | head -1
 T=$(mktemp -d)
 SCOPE=$T/slice/app-sleeper-1.scope
 mkdir -p "$T/home" "$T/run" "$SCOPE"
@@ -104,7 +105,11 @@ files_run() {
 }
 echo "run 3: a bus allowed 256 open files, 300 connections, no service"
 files_run 0
-ok '! kill -0 $LAUNCHER 2>/dev/null' "the bus runs out of open files and dies (as dbus-broker 37 did on a real desktop)"
+if kill -0 "$LAUNCHER" 2>/dev/null; then   # a dbus-broker with issue #435 fixed (or patched) lives on
+  ok '! grep -q "holding 300" "$T/conns.log"' "this dbus-broker survives running out of open files, but turns connections away"
+else
+  ok true "the bus runs out of open files and dies (as dbus-broker 37 did on a real desktop)"
+fi
 cleanup; PIDS=()
 echo "run 4: the same with the service running"
 files_run 1

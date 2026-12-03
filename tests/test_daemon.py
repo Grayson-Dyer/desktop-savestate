@@ -636,10 +636,12 @@ print("message bus watch OK")
 # --- 1.1.6: the session bus gets room for open files ------------------------------------
 # A stand-in for dbus-broker: a process named dbus-broker, started with systemd's 1024-like
 # low limit, as the child of the bus "launcher" (this test process)
+# (it names itself: a renamed copy of a program doesn't run everywhere, e.g. Rust coreutils)
 import resource
-fake_broker = os.path.join(tempfile.mkdtemp(), "dbus-broker"); shutil.copy("/bin/sleep", fake_broker)
 def low_limit(): resource.setrlimit(resource.RLIMIT_NOFILE, (256, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
-broker = _sp.Popen([fake_broker, "30"], preexec_fn=low_limit); _t.sleep(0.2)
+broker = _sp.Popen([sys.executable, "-c", "import ctypes, time; ctypes.CDLL(None).prctl(15, b'dbus-broker', 0, 0, 0)"
+                    "; print('ready', flush=True); time.sleep(30)"], preexec_fn=low_limit, stdout=_sp.PIPE)
+assert broker.stdout.readline().strip() == b"ready"
 replies = {"GetConnectionUnixProcessID": os.getpid(), "GetStats": stats()}
 d.session_bus = types.SimpleNamespace(call_blocking=lambda _n, _p, _i, method, *a, **k: replies[method])
 assert d.bus_process() == broker.pid, "the bus names its launcher; the broker is its child"
@@ -655,6 +657,6 @@ assert h["limit"] == soft and h["top"] and h["top"][0][1] >= 1
 # another bus program (not dbus-broker under its launcher): left alone
 replies["GetConnectionUnixProcessID"] = broker.pid
 assert d.bus_process() is None and d.bus_health() is None
-broker.kill(); broker.wait(); d.log = _log
+broker.kill(); broker.wait(); broker.stdout.close(); d.log = _log
 print("bus open files OK")
 print("daemon tests OK")
