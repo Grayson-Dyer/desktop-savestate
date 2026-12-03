@@ -30,8 +30,9 @@
 
 Desktop Save States turns every virtual desktop into a **save slot**. Apps on desktops
 you aren't using are paused: no CPU, no GPU work, frozen mid-video, mid-game, mid-sentence.
-Come back and they carry on instantly, exactly where they were. Apps that stay paused for a
-while have their memory compressed into swap, so they stop taking up RAM.
+Come back and they carry on instantly, exactly where they were. When RAM runs low, paused
+apps' memory is compressed into swap, biggest first, before anything you're using has to
+wait for memory.
 
 It runs natively, with no virtual machine and no performance cost for the apps you're
 using, and it never kills or restarts anything.
@@ -40,14 +41,19 @@ using, and it never kills or restarts anything.
 
 - **Instant pause and resume:** uses the Linux kernel's cgroup freezer. Nothing is saved or
   copied, so switching is instant both ways.
-- **Frees resources:** paused apps use zero CPU, and their memory moves to compressed swap
-  after two minutes (configurable), using only CPU time nothing else wants, so it never
-  slows down a game.
+- **Frees resources:** paused apps use zero CPU. Their memory stays in RAM while there's
+  room (so coming back is instant) and moves to compressed swap once RAM runs low, early and
+  using only CPU time nothing else wants. While a game is fullscreen it keeps more room free,
+  so the game never waits for memory.
 - **Smart about what to pause:** never touches apps with a window on your current desktop,
   pinned windows, background services, or any part of the desktop itself.
 - **Meta+K:** keep the app you're looking at running on other desktops, for calls,
   downloads, servers and online games.
 - **Never-freeze list:** Discord, Steam, Spotify, OBS and your terminal stay live by default.
+- **Rules for single apps:** keep one in RAM so it's always instant, swap another first, or
+  let a chat app keep running a few minutes after you leave its desktop.
+- **Panel widget:** what's paused, how much memory it holds, and one-click "keep running" /
+  "keep in RAM", at no cost while it's closed.
 - **One browser per desktop:** `savestate floorp-setup` gives each desktop its own Floorp,
   so each one pauses on its own.
 - **Handles single-copy apps:** launching an app whose running copy is paused elsewhere
@@ -66,7 +72,7 @@ using, and it never kills or restarts anything.
 ## How it works
 
 <p align="center">
-  <img src="assets/lifecycle.svg" alt="Life of a frozen app: running, frozen after 2 seconds away, memory compressed into swap after 2 minutes, written to disk only when you hibernate; switching back resumes instantly" width="860">
+  <img src="assets/lifecycle.svg" alt="Life of a frozen app: running, frozen after 2 seconds away, memory compressed into swap when RAM runs low, written to disk only when you hibernate; switching back resumes instantly" width="860">
 </p>
 
 Freezing doesn't save anything anywhere. The kernel simply stops scheduling the app, and its
@@ -128,7 +134,8 @@ optional.
 | `savestate pause` / `resume` | Turn pausing off for a while / back on |
 | `savestate thaw-all` | Emergency: unfreeze everything now |
 | `savestate exclude` | Edit the never-freeze list |
-| `savestate settings` | Change the freeze delay and swap timer |
+| `savestate rules` | Rules for single apps (keep in RAM, swap first, freeze later) |
+| `savestate settings` | Change the freeze delay and when apps move to swap |
 | `savestate log` | Watch it work, live |
 | `savestate start` | Start it now and check it's running |
 | `savestate doctor` | Check that everything is set up and working |

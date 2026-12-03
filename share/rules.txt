@@ -1,0 +1,18 @@
+# Desktop Save States: rules for single apps (edit with: savestate rules)
+#
+# One app per line: a word, matched (case-insensitive) against the app's name like the
+# never-freeze list, then one or more of these settings:
+#
+#   keep-in-ram       freeze it, but never move it to swap: coming back is always instant
+#   swap-first        when RAM runs low, move this one to swap before the others
+#   swap-after=10m    move it to swap once it has been frozen this long, RAM needed or not
+#   freeze-after=5m   when you leave its desktop, wait this long before freezing it
+#                     (instead of the usual 2 seconds), e.g. so a chat app still rings
+#
+# Times: 30s, 5m, 1h, or plain seconds. When several lines match an app, they all count
+# and later ones win. App names: see the APP column of "savestate why".
+#
+# Examples (remove the # in front to use one):
+# code        keep-in-ram
+# floorp      swap-first
+# thunderbird freeze-after=10m

@@ -2,7 +2,7 @@ PREFIX  ?= /usr
 DESTDIR ?=
 PKG      = desktop-savestate
 
-.PHONY: install uninstall test integration
+.PHONY: install uninstall test integration plasma
 
 install:
 	install -Dm755 bin/savestate                $(DESTDIR)$(PREFIX)/bin/savestate
@@ -13,8 +13,13 @@ install:
 	install -Dm644 kwin/contents/code/main.js   $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/contents/code/main.js
 	install -Dm644 systemd/$(PKG).service       $(DESTDIR)$(PREFIX)/lib/systemd/user/$(PKG).service
 	install -Dm644 dbus/local.savestate.service $(DESTDIR)$(PREFIX)/share/dbus-1/services/local.savestate.service
+	install -Dm644 systemd/dbus-broker-room.conf $(DESTDIR)$(PREFIX)/lib/systemd/user/dbus-broker.service.d/desktop-savestate.conf
 	install -Dm644 share/never-freeze.txt       $(DESTDIR)$(PREFIX)/share/$(PKG)/never-freeze.txt
 	install -Dm644 share/settings.conf          $(DESTDIR)$(PREFIX)/share/$(PKG)/settings.conf
+	install -Dm644 share/rules.txt              $(DESTDIR)$(PREFIX)/share/$(PKG)/rules.txt
+	install -Dm644 plasmoid/metadata.json      $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/metadata.json
+	install -Dm644 plasmoid/contents/ui/main.qml $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/contents/ui/main.qml
+	install -Dm644 assets/logo.svg              $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/desktop-savestate.svg
 	install -Dm644 man/savestate.1              $(DESTDIR)$(PREFIX)/share/man/man1/savestate.1
 	install -Dm644 completions/savestate.fish   $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/savestate.fish
 	install -Dm644 completions/savestate.bash   $(DESTDIR)$(PREFIX)/share/bash-completion/completions/savestate
@@ -30,6 +35,7 @@ test:
 	python3 tests/test_daemon.py
 	tests/launcher.sh
 	tests/floorp_setup.sh
+	tests/cli.sh
 	@if command -v node >/dev/null; then node tests/sim_kwin.js; else echo "(node not installed: skipped KWin script simulation)"; fi
 
 # The real service on private D-Bus sessions (needs python-dbus, python-gobject, dbus;
@@ -37,3 +43,10 @@ test:
 integration:
 	dbus-run-session -- tests/integration.sh
 	tests/bus_watch.sh
+
+# The panel widget and the KWin script in real Plasma: a widget viewer with no screen, and
+# a KWin of their own on a virtual screen (needs plasma-sdk, kwin, plasma-desktop and Qt's
+# qml tool; each skips without them). Neither touches your own desktop or settings.
+plasma:
+	tests/plasma_widget.sh
+	tests/real_kwin.sh

@@ -24,7 +24,7 @@ connections, GPU memory) stays exactly where it already was. That is why freezin
 unfreezing are instant and why the program carries on as if nothing happened.
 
 <p align="center">
-  <img src="../assets/lifecycle.svg" alt="Life of a frozen app: running, frozen, compressed into swap after 2 minutes, and written to disk only if you hibernate" width="860">
+  <img src="../assets/lifecycle.svg" alt="Life of a frozen app: running, frozen, compressed into swap when RAM runs low, and written to disk only if you hibernate" width="860">
 </p>
 
 ## What "frozen" means
@@ -46,7 +46,7 @@ A frozen program uses **no CPU** and sends **no new work to the GPU**.
 
 ## Where a frozen program's data lives
 
-| | Running | Frozen | Frozen for 2+ minutes | Hibernated |
+| | Running | Frozen | Frozen, RAM running low | Hibernated |
 |---|---|---|---|---|
 | **CPU** | in use | none | none | machine off |
 | **Normal memory** | RAM | RAM, untouched | moved to swap: compressed RAM (zram) first, disk swap only if that fills | written to disk |
@@ -63,8 +63,11 @@ A few things worth knowing:
   "squeezed, still in RAM".
 - **GPU memory is never moved.** A frozen game or AI tool keeps every byte of VRAM it had.
   Other GPU programs have to fit in what's left.
-- The 2-minute timer is the `SAVESTATE_RECLAIM_AFTER` setting (`savestate settings`).
-  Set it to `0` to keep frozen programs fully in RAM.
+- Memory moves to swap only when RAM runs low: below a quarter of it free, or half while a
+  fullscreen window (usually a game) is on screen, biggest apps first, until it's 5% of RAM
+  above that line. While there's room, frozen programs stay fully in RAM. `savestate
+  settings` changes the line or switches to the old way (after 2 minutes frozen); a
+  `keep-in-ram` rule keeps one app out of swap.
 
 ## Coming back
 
@@ -136,8 +139,9 @@ renders, video encoders and machine-learning jobs all behave the same way when f
 - The GPU's **processing power is freed** while frozen, but its **memory is not**: models
   and intermediate results stay in VRAM. A game started meanwhile on another desktop has to
   fit in what's left and may stutter or refuse to start.
-- The job's normal RAM is compressed into swap after 2 minutes, so a tool that keeps models
-  in RAM may take a second or two to warm back up.
+- If RAM runs low, the job's normal RAM is compressed into swap, so a tool that keeps
+  models in RAM may take a second or two to warm back up (a `keep-in-ram` rule prevents
+  it).
 
 If you want a GPU job to keep going while you do something else, press **Meta+K** on its
 window, or run it from a never-freeze app or as a background service.
@@ -186,10 +190,32 @@ the same way. Save important work as usual, or hibernate.
   `cgroup.freeze` file (cgroup v2 freezer). While an app stays frozen, later reports only
   read that file, at most every 5 seconds per app: a write takes the kernel's
   cgroup-wide lock even when nothing changes.
-- Memory is moved to swap by a short-lived child process that writes the app's size to
+- Memory is moved to swap by short-lived child processes that write the app's size to
   the scope's `memory.reclaim` file at idle CPU priority (`SCHED_IDLE`): the kernel then
-  compresses it into zram on CPU time nothing else wants. Switching back to the app kills
-  that process, which stops the move at once; one app is moved at a time.
+  compresses it into zram on CPU time nothing else wants. Up to 4 run at once (a quarter
+  of the CPU threads); an app alone in line gets all of them, each asking for a share of
+  it, since compressing gigabytes takes seconds per core. Switching back to the app kills
+  them, which stops the move at once.
+- When: `SAVESTATE_SWAP_WHEN=low-ram` (the default) reads `MemAvailable` from
+  `/proc/meminfo` (one `pread` on a file kept open) while a frozen app could still move,
+  every 1 to 10 seconds depending on how far free RAM is above the line (it assumes a game
+  can fill 2 GiB/s). Below `SAVESTATE_KEEP_FREE` it moves the biggest frozen apps (frozen
+  at least 10 s, `swap-first` rules first) until free RAM is 5% of RAM above the line. A
+  fullscreen window on the current desktop, reported by the KWin script, raises the line
+  to `SAVESTATE_GAME_KEEP_FREE` and triggers a look at once. The reason to act early:
+  memory the kernel frees at the last moment is freed by the program asking for it
+  (direct reclaim), which spends its own time compressing other memory into zram, and a
+  game feels that as dropped frames. In a test on a 2-core VM, a game loading 2.5 GB
+  while a 5 GB app sat frozen missed 35 to 41% of its loading frames that way, against 0
+  to 1% with the early move.
+- Rules (`rules.txt`) are read like the never-freeze list, again only when the file
+  changes: `keep-in-ram` takes an app out of the moves, `swap-first` puts it first and
+  skips the 10 s wait, `swap-after` plans a move by time, and `freeze-after` replaces the
+  freeze delay for that app (the recheck timer is set for the soonest wait).
+- The panel widget asks the service for an `Overview` (frozen apps, memory, free RAM) with
+  one `busctl` call when Plasma starts, when you hover over it, and every 2 s while it's
+  open (every 10 s if it's on the desktop rather than in a panel); its buttons run
+  `savestate rule` and the service's `KeepRunning`.
 - App launches are watched through systemd's `UnitNew` signal to wake a frozen copy of the
   same app.
 - While anything is frozen, the service reads the message bus's own figures every 15
