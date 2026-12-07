@@ -20,13 +20,16 @@ PlasmoidItem {
 
     // The service's last Overview (see the daemon), or null when it isn't running
     property var info: null
+    // Turned off with 'savestate off': then the service isn't even asked
+    property bool off: false
     property bool busy: false
     readonly property var apps: info ? info.apps : []
     readonly property int frozenCount: apps.filter(a => a.state !== "running").length
     readonly property string overviewCommand:
-        "busctl --user --auto-start=no --json=short call local.savestate /local/savestate local.savestate Overview"
+        "test -e \"$HOME/.config/desktop-savestate/off\" && echo off || "
+        + "busctl --user --auto-start=no --json=short call local.savestate /local/savestate local.savestate Overview"
 
-    Plasmoid.icon: info && info.paused ? "media-playback-pause" : "desktop-savestate"
+    Plasmoid.icon: off ? "media-playback-stop" : info && info.paused ? "media-playback-pause" : "desktop-savestate"
     toolTipMainText: "Desktop Save States"
     toolTipSubText: summary()
 
@@ -43,6 +46,7 @@ PlasmoidItem {
         return "'" + String(text).replace(/'/g, "'\\''") + "'"
     }
     function summary() {
+        if (off) return "Turned off: nothing of it runs (turn it back on with: savestate on)"
         if (!info) return "Not running (start it with: savestate start)"
         if (info.paused) return "Paused: nothing gets frozen"
         let ram = 0, swapped = 0
@@ -79,8 +83,10 @@ PlasmoidItem {
         onNewData: (source, data) => {
             disconnectSource(source)
             if (source === root.overviewCommand) {
+                const out = (data["stdout"] || "").trim()
+                root.off = out === "off"
                 try {
-                    root.info = JSON.parse(JSON.parse(data["stdout"]).data[0])
+                    root.info = root.off ? null : JSON.parse(JSON.parse(out).data[0])
                 } catch (e) {
                     root.info = null           // the service isn't running
                 }
@@ -138,6 +144,7 @@ PlasmoidItem {
                     elide: Text.ElideRight
                 }
                 PlasmaComponents3.Switch {
+                    visible: !root.off
                     text: "Freezing"
                     enabled: root.info !== null && !root.busy
                     checked: root.info !== null && !root.info.paused
@@ -183,9 +190,11 @@ PlasmoidItem {
                         anchors.centerIn: parent
                         width: parent.width - Kirigami.Units.gridUnit * 4
                         visible: list.count === 0
-                        iconName: "desktop-savestate"
-                        text: root.info === null ? "Not running" : root.info.paused ? "Paused" : "Nothing frozen"
-                        explanation: root.info === null ? "Start it with: savestate start"
+                        iconName: root.off ? "media-playback-stop" : "desktop-savestate"
+                        text: root.off ? "Turned off" : root.info === null ? "Not running"
+                              : root.info.paused ? "Paused" : "Nothing frozen"
+                        explanation: root.off ? "Nothing of it runs. Turn it back on with: savestate on"
+                                     : root.info === null ? "Start it with: savestate start"
                                      : root.info.paused ? "Switch freezing back on to pause apps on other desktops"
                                      : "Apps on desktops you're not looking at pause here"
                     }

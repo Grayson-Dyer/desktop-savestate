@@ -64,9 +64,89 @@ ok '[[ "$out" != *"move to swap"* && "$out" == *"FROZEN APP"* ]]' "status: servi
 rm -f "$T/down"; mkdir -p "$T/slice/app-test-1.scope"; printf 'populated 1\nfrozen 0\n' > "$T/slice/app-test-1.scope/cgroup.events"
 out=$(SAVESTATE_LIBDIR="$PWD/lib" SAVESTATE_TRACE_MAX=3 SAVESTATE_TRACE_DIR="$T/home" ss trace < /dev/null); rc=$?
 report=$(find "$T/home" -maxdepth 1 -name "savestate-trace-*.txt" | head -1)
-ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.3\.1" "$report"' \
+ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.3\.2" "$report"' \
    "trace: records, stops after its time, writes the report"
 ok '[[ "$out" == *"Full report: $report"* && "$out" == *"WHAT IT POINTS TO"* ]]' "trace: shows the summary and where the report is"
+
+# 6. off and on. Fakes that remember: systemd (a unit's mask and state), KWin (its settings
+# file and whether the script is loaded), plus a frozen app and a swap helper's name
+F="$T/fake"; mkdir -p "$F/bin" "$T/slice/app-game-1.scope"
+printf 'populated 1\nfrozen 1\n' > "$T/slice/app-game-1.scope/cgroup.events"
+echo 1 > "$T/slice/app-game-1.scope/cgroup.freeze"
+echo active > "$F/state"; echo enabled > "$F/enabled"; echo true > "$F/loaded"
+cat > "$F/bin/systemctl" <<'EOS'
+#!/bin/bash
+echo "systemctl $*" >> "$FAKE/calls"
+case "$*" in
+  *"mask --now"*) echo masked > "$FAKE/enabled"; echo inactive > "$FAKE/state" ;;
+  *unmask*) echo enabled > "$FAKE/enabled" ;;
+  *restart*) [ "$(cat "$FAKE/enabled")" = masked ] && exit 1; echo active > "$FAKE/state" ;;
+  *is-enabled*) cat "$FAKE/enabled" ;;
+  *is-active*) cat "$FAKE/state"; [ "$(cat "$FAKE/state")" = active ] ;;
+  *show*) echo 0 ;;
+esac
+exit 0
+EOS
+cat > "$F/bin/busctl" <<'EOS'
+#!/bin/bash
+echo "busctl $*" >> "$FAKE/calls"
+case "$*" in
+  *unloadScript*) echo false > "$FAKE/loaded"; echo "b true" ;;
+  *"Scripting start"*)
+    grep -q '^desktop-savestateEnabled=false' "$FAKE/kwinrc" 2>/dev/null || echo true > "$FAKE/loaded" ;;
+  *isScriptLoaded*) echo "b $(cat "$FAKE/loaded")" ;;
+  *) exit 1 ;;
+esac
+EOS
+cat > "$F/bin/kwriteconfig6" <<'EOS'
+#!/bin/bash
+echo "kwriteconfig6 $*" >> "$FAKE/calls"
+sed -i "/^$6=/d" "$FAKE/kwinrc" 2>/dev/null; echo "$6=$7" >> "$FAKE/kwinrc"
+EOS
+cat > "$F/bin/kreadconfig6" <<'EOS'
+#!/bin/bash
+sed -n "s/^$6=//p" "$FAKE/kwinrc" 2>/dev/null
+EOS
+printf '#!/bin/sh\nexit 1\n' > "$F/bin/pgrep"; printf '#!/bin/sh\nexit 0\n' > "$F/bin/pkill"
+printf '#!/bin/sh\necho "nano $*" >> "$FAKE/calls"\n' > "$F/bin/nano"
+chmod +x "$F"/bin/*
+sf() { env HOME="$T/home" PATH="$F/bin:$PATH" FAKE="$F" EDITOR=nano SAVESTATE_APP_SLICE="$T/slice" \
+         SAVESTATE_DATA_DIR="$PWD/share" SAVESTATE_LIBDIR="$PWD/lib" bash bin/savestate "$@" 2>&1; }
+OVR="$T/home/.config/systemd/user/dbus-broker.service.d/desktop-savestate.conf"
+out=$(sf off); rc=$?; out=$(printf '%s' "$out" | sed 's/\x1b\[[0-9;]*m//g')    # (without the colours)
+ok '[ $rc = 0 ] && [ -e "$T/home/.config/desktop-savestate/off" ]' "off: turns it off, and says so in its file"
+ok 'grep -q "systemctl --user mask --now desktop-savestate.service" "$F/calls" && [ "$(cat "$F/state")" = inactive ]' \
+   "off: the service is stopped and masked (nothing can start it)"
+ok 'grep -q "^desktop-savestateEnabled=false" "$F/kwinrc" && [ "$(cat "$F/loaded")" = false ]' \
+   "off: the KWin script is unloaded and off in KWin's settings"
+ok '[ "$(cat "$T/slice/app-game-1.scope/cgroup.freeze")" = 0 ]' "off: nothing stays frozen"
+ok 'grep -q "^# Desktop Save States is turned off" "$OVR"' "off: the message-bus setting is overridden"
+ok '[[ "$out" == *"✓ service"*"✓ KWin script"*"✓ programs"*"✓ message bus"* && "$out" != *"✗"* ]]' \
+   "off: checks each part and shows it's off"
+printf 'populated 1\nfrozen 0\n' > "$T/slice/app-game-1.scope/cgroup.events"
+out=$(sf doctor)
+ok '[[ "$out" == *"Turned off with '"'"'savestate off'"'"' on 20"*"Everything of it is off"* ]]' "doctor: checks the off state"
+out=$(sf status)
+ok '[[ "$out" == *"State: OFF"*"savestate on"* ]]' "status: says it's off"
+: > "$F/calls"
+for c in start pause resume why layout; do
+  out=$(sf "$c"); rc=$?
+  ok '[ $rc = 1 ] && [[ "$out" == *"turned off"*"savestate on"* ]] && ! grep -q "restart\|Scripting start" "$F/calls"' \
+     "$c: refused while off, nothing started"
+done
+out=$(sf settings)
+ok '[[ "$out" == *"once it'"'"'s back on"* ]] && ! grep -q restart "$F/calls"' "settings: saved, the service isn't restarted while off"
+out=$(sf off)
+ok '[[ "$out" != *"✗"* ]] && [ "$(grep -c "^desktop-savestateEnabled" "$F/kwinrc")" = 1 ]' "off twice: still fine"
+out=$(sf on); rc=$?
+ok '[ $rc = 0 ] && [ ! -e "$T/home/.config/desktop-savestate/off" ] && [ ! -e "$OVR" ]' \
+   "on: its file and the message-bus override are gone"
+ok '[ "$(cat "$F/enabled")" = enabled ] && [ "$(cat "$F/state")" = active ] && grep -q "^desktop-savestateEnabled=true" "$F/kwinrc"' \
+   "on: unmasked, started, and on in KWin's settings"
+ok '[ "$(cat "$F/loaded")" = true ] && [[ "$out" == *"✓ background service running"*"✓ KWin script loaded"* ]]' \
+   "on: the KWin script is loaded again"
+out=$(sf status)
+ok '[[ "$out" != *"OFF"* ]]' "status: on again"
 
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

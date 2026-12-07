@@ -108,6 +108,18 @@ at login (System Settings → Session → Desktop Session → "On login, launch 
 open"), and check what will be restored with `savestate layout`. If windows still don't
 go back, run `savestate doctor`: its "restore at login" line says what happened.
 
+### How do I turn it off completely, to test without it?
+
+`savestate off`. Nothing of it runs after that, until `savestate on`, through logins,
+restarts and package updates: the service is stopped and blocked from starting (by your
+login, or by any program asking for it), the KWin script is unloaded and switched off in
+KWin's settings (Meta+K does nothing), nothing stays frozen, the message bus goes back to
+the system's own setting from your next login, and Floorp's icon opens your normal Floorp.
+It checks each of these and shows the result; `savestate doctor` checks again any time.
+Your settings, rules and Floorp copies are kept for when you turn it back on.
+
+(`savestate pause` is lighter: it only stops freezing, and the service keeps running.)
+
 ### Voices cut out or people drop from my game: is it Desktop Save States?
 
 Find out with `savestate trace`. Start it before a session where it happens and leave it
@@ -117,7 +129,7 @@ everything going on around it: whether your PC could still reach your router and
 internet, network errors and traffic, audio skips, memory and CPU stalls, and what
 Desktop Save States was doing. It also works out whether Desktop Save States was busy
 around the problems more often than chance would explain. For a direct comparison, record
-one session normally and one after `savestate pause`.
+one session normally and one after `savestate off` (then `savestate on`).
 
 One known way it can be involved: a frozen app that keeps its audio open straight to
 PipeWire (many native Linux games and some audio apps do) holds up other audio on the same

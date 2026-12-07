@@ -8,9 +8,13 @@ _in_session() {   # run a command inside a user's desktop session
   timeout 10 systemd-run --user -M "$1@" --quiet --wait --collect "${@:2}" >/dev/null 2>&1
 }
 
-_kwin() {   # load/reload the KWin script for everyone logged in
+_kwin() {   # load/reload the KWin script for everyone logged in (not for whoever turned
+            # it off with 'savestate off': KWin's settings keep it off for them anyway)
   for u in $(_users); do
-    _in_session "$u" sh -c 'busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s desktop-savestate; busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting start'
+    # shellcheck disable=SC2016  # $HOME is the user's, expanded in their session
+    _in_session "$u" sh -c '[ -e "$HOME/.config/desktop-savestate/off" ] || {
+      busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s desktop-savestate
+      busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting start; }'
   done
 }
 
@@ -41,6 +45,7 @@ post_upgrade() {
   systemctl --global enable desktop-savestate.service >/dev/null 2>&1
   for u in $(_users); do
     systemctl --user -M "$u@" daemon-reload >/dev/null 2>&1
+    # (does nothing for whoever turned it off: masked, and not running)
     systemctl --user -M "$u@" try-restart desktop-savestate.service >/dev/null 2>&1
     # Per-desktop Floorp: bring its menu entries and Plasma settings up to date
     # shellcheck disable=SC2016  # $HOME is the user's, expanded in their session
@@ -49,6 +54,10 @@ post_upgrade() {
   done
   _kwin
   echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."
+  if [ "$(vercmp "$2" 1.3.2)" -lt 0 ]; then
+    echo "==> New: 'savestate off' turns Desktop Save States off completely (for testing"
+    echo "==>   without it) until 'savestate on'."
+  fi
   if [ "$(vercmp "$2" 1.3.0)" -lt 0 ]; then
     cat <<'MSG'
 ==> New in 1.3:
@@ -81,6 +90,8 @@ post_remove() {
 ==>   ~/.config/desktop-savestate/      your never-freeze list and settings
 ==>   <Floorp folder>/savestate-profiles/   the per-desktop Floorp copies
 ==> Your Floorp icon and links keep working (they fall back to normal Floorp).
+==> If you had turned it off with 'savestate off', it stays off if you reinstall it,
+==> until 'savestate on'.
 
 MSG
 }

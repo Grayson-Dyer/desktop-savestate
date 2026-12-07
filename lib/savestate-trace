@@ -370,6 +370,7 @@ class Recorder:
         for k, v in cur.items():
             if prev and k in prev:
                 s[k] = max(v - prev[k], 0) / dt
+        s["off"] = os.path.exists(os.path.join(CONF_DIR, "off"))      # 'savestate off'
         paused = os.path.exists(os.path.join(CONF_DIR, "paused"))
         if paused != self.paused:
             self.paused = paused
@@ -618,9 +619,12 @@ def analyze(samples, events, pings, info, notes=()):
             w(f"  {label} normally answers in {medians[label]:.1f} ms")
         elif pings.get(label):
             w(f"  the {label} test never answered (it may ignore pings), so it wasn't checked")
-    paused = [s.get("paused") for s in samples]
-    state = ("paused the whole time" if all(paused) else "running the whole time" if not any(paused)
-             else f"paused for {span(sum(paused))} of it")
+    paused = [s.get("paused") or s.get("off") for s in samples]
+    off = [bool(s.get("off")) for s in samples]
+    state = ("turned off (savestate off) the whole time" if all(off)
+             else "paused the whole time" if all(paused)
+             else "running the whole time" if not any(paused)
+             else f"paused or off for {span(sum(paused))} of it")
     w(f"Desktop Save States: {state}" + (f"; {info['swap']}" if info.get("swap") else ""))
     for n in notes:
         w(f"  Note: {n}")
@@ -650,7 +654,7 @@ def analyze(samples, events, pings, info, notes=()):
     w("")
 
     w("WHAT IT POINTS TO")
-    for line in verdict(episodes, linked, base, info, constant, paused, frozen_audio):
+    for line in verdict(episodes, linked, base, info, constant, paused, frozen_audio, all(off)):
         w(f"  {line}")
     w("")
 
@@ -748,7 +752,7 @@ def table_row(sec, s, ping_secs, flagged):
             f"{s.get('helpers', 0):6d} {s.get('frozen', 0):6d}")
 
 
-def verdict(episodes, linked, base, info, constant, paused, frozen_audio=()):
+def verdict(episodes, linked, base, info, constant, paused, frozen_audio=(), off_all=False):
     lines = []
     if frozen_audio:
         lines.append(f"Audio of {', '.join(frozen_audio)} kept skipping while Desktop Save States had "
@@ -765,7 +769,8 @@ def verdict(episodes, linked, base, info, constant, paused, frozen_audio=()):
     if n:
         k = len(linked)
         if all(paused):
-            lines.append("Desktop Save States was paused for the whole recording, so it didn't cause these.")
+            lines.append(f"Desktop Save States was {'turned off' if off_all else 'paused'} for the whole "
+                         "recording, so it didn't cause these.")
         elif k == 0 and not frozen_audio:
             lines.append("Desktop Save States wasn't doing anything around any of these problems: "
                          "it isn't the cause.")

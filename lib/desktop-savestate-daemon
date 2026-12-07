@@ -55,6 +55,8 @@ DATA_DIR = os.environ.get("SAVESTATE_DATA_DIR", "/usr/share/desktop-savestate")
 EXCLUDE_FILE = os.path.join(CONF_DIR, "never-freeze.txt")
 PAUSE_FILE = os.path.join(CONF_DIR, "paused")
 RULES_FILE = os.path.join(CONF_DIR, "rules.txt")
+OFF_FILE = os.path.join(CONF_DIR, "off")         # 'savestate off'
+
 # When frozen apps' memory moves to (compressed) swap. SAVESTATE_SWAP_WHEN:
 #   low-ram  (default) only when free RAM drops below SAVESTATE_KEEP_FREE percent of it:
 #            biggest apps first, early enough that what you're running (a game loading
@@ -128,7 +130,7 @@ BUS_OPEN_FILES = 16384
 # the service notes the most it sees and who holds them, in the log and `savestate doctor`.
 # A program leaking connections is what used up those open files.
 BUS_CROWDED = 300
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 
@@ -1969,7 +1971,25 @@ def first_run():
             log(f"[warn] couldn't create {EXCLUDE_FILE}: {e}")
 
 
+def signal_adder():
+    """GLib 2.80 moved unix_signal_add to GLibUnix (as signal_add_full, renamed signal_add
+    in later versions); the old name warns that it's deprecated."""
+    try:
+        import gi
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        found = getattr(GLibUnix, "signal_add", None) or getattr(GLibUnix, "signal_add_full", None)
+        if found:
+            return found
+    except (ImportError, ValueError, AttributeError):
+        pass
+    return GLib.unix_signal_add
+
+
 def main():
+    if os.path.exists(OFF_FILE):     # 'savestate off': nothing of it runs, whoever starts it
+        log("turned off ('savestate off'): not starting. Turn it back on with: savestate on")
+        sys.exit(0)
     if not os.path.isdir(APP_SLICE):
         log(f"[fatal] {APP_SLICE} not found")
         sys.exit(1)
@@ -2004,7 +2024,7 @@ def main():
         log(f'[warn] SAVESTATE_SWAP_WHEN="{when}" isn\'t low-ram, frozen or never: using {SWAP_WHEN}')
     loop = GLib.MainLoop()
 
-    def stop():
+    def stop(*_):
         thaw_ours("shutting down")    # (also stops a move to swap in progress)
         with lock:
             if session_end[0] is None:
@@ -2018,8 +2038,9 @@ def main():
         loop.quit()
         return GLib.SOURCE_REMOVE
 
-    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, stop)
-    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, stop)
+    on_signal = signal_adder()
+    on_signal(GLib.PRIORITY_HIGH, signal.SIGTERM, stop)
+    on_signal(GLib.PRIORITY_HIGH, signal.SIGINT, stop)
     log(f"desktop-savestate {VERSION} running ({swap_text()})")
     loop.run()
 

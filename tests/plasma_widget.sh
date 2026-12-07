@@ -57,10 +57,16 @@ view "$T/panel.log" -f horizontal -s 48x48
 ok '! qml_trouble "$T/panel.log"' "in a panel: its icon loads without errors"
 PANEL=$(asked)
 ok '[ "$PANEL" = 1 ]' "  and while closed it asks only once, when it starts ($PANEL times in 12 s)"
+mkdir -p "$HOME/.config/desktop-savestate"; touch "$HOME/.config/desktop-savestate/off"
+view "$T/off.log" -s 600x800
+ok '! qml_trouble "$T/off.log"' "turned off ('savestate off'): it loads without errors"
+OFF=$(asked)
+ok '[ "$OFF" = 0 ]' "  and doesn't ask the service anything ($OFF times)"
+rm -f "$HOME/.config/desktop-savestate/off"
 kill "$FS" 2>/dev/null
 if [ "$FAILS" != 0 ] || [ -n "${VERBOSE:-}" ]; then
   kpackagetool6 --type Plasma/Applet --show local.savestate.widget 2>&1 | sed 's/^/    /'
-  for f in alone with panel; do echo "--- $f.log:"; grep -v "^dbus-daemon\|portal" "$T/$f.log" | sed 's/^/    /' | head -60; done
+  for f in alone with panel off; do echo "--- $f.log:"; grep -v "^dbus-daemon\|portal" "$T/$f.log" | sed 's/^/    /' | head -60; done
   echo "--- stand-in's log:"; sed 's/^/    /' "$T/calls"
   echo "--- busctl calls:"; sed 's/^/    /' "$T/busctl.calls" | head; cut -c1-200 "$T/busctl.out" | sed 's/^/    /' | tail -3
 fi

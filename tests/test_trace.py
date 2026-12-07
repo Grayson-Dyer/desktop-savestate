@@ -189,6 +189,14 @@ rep = tr.analyze(samples, events, pings, INFO)
 ok("paused the whole time" in rep and "didn't cause these" in rep, "paused the whole time: it can't be the cause")
 
 samples, events, pings = recording()
+for s in samples:
+    s["off"] = True
+lose(pings, "router", 200, 3)
+rep = tr.analyze(samples, events, pings, INFO)
+ok("turned off (savestate off) the whole time" in rep and "was turned off for the whole recording" in rep,
+   "turned off the whole time: it can't be the cause")
+
+samples, events, pings = recording()
 samples[250]["carrier"] = 2
 events.append((T0 + 250.2, "kernel", "r8169 0000:05:00.0 enp5s0: Link is Down"))
 rep = tr.analyze(samples, events, pings, INFO)

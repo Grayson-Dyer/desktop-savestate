@@ -912,4 +912,17 @@ r = json.loads(d.doctor_report()); assert r["rules"] == 1 and r["swap"]["when"] 
 for n in list(d.frozen): d.unfreeze(n)
 d.log = _log
 print("low-RAM swapping and rules OK")
+
+# --- turned off ('savestate off'): it doesn't start, and says why ---
+os.makedirs(d.CONF_DIR, exist_ok=True)
+open(d.OFF_FILE, "w").close()
+said = []; d.log = lambda *a: said.append(" ".join(map(str, a)))
+try:
+    d.main(); raise AssertionError("it started while turned off")
+except SystemExit as e:
+    assert e.code == 0, "a clean exit: systemd mustn't restart it"
+assert said == ["turned off ('savestate off'): not starting. Turn it back on with: savestate on"], said
+assert not d.frozen, "nothing touched"
+os.remove(d.OFF_FILE); d.log = _log
+print("turned off OK")
 print("daemon tests OK")

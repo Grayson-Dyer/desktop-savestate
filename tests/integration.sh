@@ -187,6 +187,14 @@ ok 'call Overview | grep -q "\"state\": \"swapped\""' "Overview: the app shows a
 stop_service
 rm $HOME/.config/desktop-savestate/rules.txt
 
+# 17. Turned off ('savestate off'): the real service won't start, exits cleanly (so
+# systemd doesn't restart it), touching nothing
+touch $HOME/.config/desktop-savestate/off
+"$PY" tests/daemon_wrap.py "$DAEMON" >> $T/log 2>&1; rc=$?
+ok '[ $rc = 0 ] && tail -1 $T/log | grep -q "^turned off (.savestate off.): not starting"' "turned off: it doesn't start, and exits cleanly"
+ok '! busctl --user status local.savestate >/dev/null 2>&1' "  and it isn't on the bus"
+rm $HOME/.config/desktop-savestate/off
+
 ok '! grep -qE "Traceback|\[error\]" $T/log' "no errors in the service log"
 stop_kwin
 echo "--- savestate doctor (inside the test bus: no systemd, no pacman here):"; sed 's/^/    /' $T/doctor

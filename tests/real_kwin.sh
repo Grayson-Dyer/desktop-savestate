@@ -80,6 +80,24 @@ kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$T/fulls
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
 ok_within 10 'report $APP "w[6] is True"' "a window going fullscreen is reported"
 
+# 'savestate off' switches the script off in KWin's settings; KWin must unload it then,
+# and not load it again (at login, or when a package update reloads scripts)
+SCRIPTING=(org.kde.KWin /Scripting org.kde.kwin.Scripting)
+loaded() { kwin call "${SCRIPTING[@]}" isScriptLoaded s desktop-savestate 2>/dev/null | grep -q true; }
+kpackagetool6 --type KWin/Script --install "$PWD/kwin" >/dev/null 2>&1   # as the package installs it
+kwin call "${SCRIPTING[@]}" start >/dev/null
+ok_within 5 'loaded' "installed, KWin runs the script (it's on by default)"
+kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled false
+kwin call "${SCRIPTING[@]}" start >/dev/null
+ok_within 5 '! loaded' "switched off in KWin's settings: KWin unloads it"
+kwin call "${SCRIPTING[@]}" unloadScript s desktop-savestate >/dev/null
+kwin call "${SCRIPTING[@]}" start >/dev/null                             # what a package update does
+sleep 1
+ok '! loaded' "  and a package update's reload leaves it off"
+kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled true
+kwin call "${SCRIPTING[@]}" start >/dev/null
+ok_within 5 'loaded' "switched back on: KWin runs it again"
+
 ok '! grep -E "main\.js:[0-9]+" "$T/kwin.log"' "no errors from the script"
 ok 'kill -0 $KW' "KWin is still running"
 
