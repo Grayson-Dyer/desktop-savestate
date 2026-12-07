@@ -6,6 +6,20 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-07
+
+### Added
+- `savestate trace`, for problems that come and go (voices cutting out, people dropping
+  from a game you host, robotic audio): it records every second how your router and the
+  internet answer, network traffic and errors, audio skips in PipeWire, memory and CPU
+  stalls, kernel network messages, and what Desktop Save States does (freezing,
+  unfreezing, moving apps to swap). Press Enter to mark a moment, Ctrl+C to stop. The
+  report lists each problem with what was going on around it, says what it points to (the
+  link to the router, the internet connection, a program that stopped reading its network
+  data, audio on this PC), and whether Desktop Save States was busy around the problems
+  more often than chance. It names apps whose audio skips nonstop (a frozen app holding
+  its audio open can make other audio stutter).
+
 ## [1.3.0] - 2026-12-03
 
 ### Changed
@@ -309,7 +323,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.1
 [1.3.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.0
 [1.2.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.1
 [1.2.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.0

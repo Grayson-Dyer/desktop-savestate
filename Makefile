@@ -9,6 +9,7 @@ install:
 	install -Dm755 bin/savestate-floorp         $(DESTDIR)$(PREFIX)/bin/savestate-floorp
 	install -Dm755 lib/desktop-savestate-daemon $(DESTDIR)$(PREFIX)/lib/$(PKG)/desktop-savestate-daemon
 	install -Dm755 lib/savestate-floorp-setup   $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-floorp-setup
+	install -Dm755 lib/savestate-trace          $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-trace
 	install -Dm644 kwin/metadata.json           $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/metadata.json
 	install -Dm644 kwin/contents/code/main.js   $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/contents/code/main.js
 	install -Dm644 systemd/$(PKG).service       $(DESTDIR)$(PREFIX)/lib/systemd/user/$(PKG).service
@@ -33,6 +34,7 @@ install:
 
 test:
 	python3 tests/test_daemon.py
+	python3 tests/test_trace.py
 	tests/launcher.sh
 	tests/floorp_setup.sh
 	tests/cli.sh

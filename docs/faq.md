@@ -108,6 +108,22 @@ at login (System Settings → Session → Desktop Session → "On login, launch 
 open"), and check what will be restored with `savestate layout`. If windows still don't
 go back, run `savestate doctor`: its "restore at login" line says what happened.
 
+### Voices cut out or people drop from my game: is it Desktop Save States?
+
+Find out with `savestate trace`. Start it before a session where it happens and leave it
+running; press Enter in its window whenever someone drops or voices cut out. When you
+press Ctrl+C it writes a report (`~/savestate-trace-…txt`) that lists every problem, with
+everything going on around it: whether your PC could still reach your router and the
+internet, network errors and traffic, audio skips, memory and CPU stalls, and what
+Desktop Save States was doing. It also works out whether Desktop Save States was busy
+around the problems more often than chance would explain. For a direct comparison, record
+one session normally and one after `savestate pause`.
+
+One known way it can be involved: a frozen app that keeps its audio open straight to
+PipeWire (many native Linux games and some audio apps do) holds up other audio on the same
+device, which sounds like robotic or cut-off voices. The report names any app whose audio
+kept skipping.
+
 ### My whole desktop went black, with only a text cursor
 
 The session's message bus (D-Bus) stopped, and Plasma can't run without it. With

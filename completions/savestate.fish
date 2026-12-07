@@ -1,6 +1,6 @@
 # fish completions for savestate (Desktop Save States)
 complete -c savestate -f
-set -l cmds status why layout pause resume thaw-all exclude rules rule settings log start doctor floorp-setup floorp-undo migrate version help
+set -l cmds status why layout pause resume thaw-all exclude rules rule settings log start doctor trace floorp-setup floorp-undo migrate version help
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a status       -d "What's frozen and its memory use"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a why          -d "Why each app is or isn't frozen"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a layout       -d "Where windows go back after a restart"
@@ -15,6 +15,7 @@ complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a settings    
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a log          -d "Watch it work, live"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a start        -d "Start it in this session"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a doctor       -d "Check that everything works"
+complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a trace        -d "Record what goes on while something drops"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a floorp-setup -d "One Floorp copy per desktop"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a floorp-undo  -d "Back to one shared Floorp"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a migrate      -d "Switch from the old script install"

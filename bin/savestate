@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.3.0
+VERSION=1.3.1
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -26,6 +26,9 @@ when you come back.
   savestate log             watch what it's doing, live
   savestate start           start it now in this session (it auto-starts at login)
   savestate doctor          check that everything is set up and working
+  savestate trace           record what the network, audio, PC and this service do while
+                            something keeps going wrong (voices cut out, people drop), and
+                            write a report about each time it happens
   savestate floorp-setup    give each virtual desktop its own copy of Floorp
   savestate floorp-undo     go back to one shared Floorp
   savestate migrate         switch from the old home-folder install to this package
@@ -345,6 +348,9 @@ print(o.Layout(dbus_interface="local.savestate"))
     ;;
   doctor)
     doctor
+    ;;
+  trace)
+    SAVESTATE_VERSION=$VERSION SAVESTATE_APP_SLICE=$APP_SLICE exec /usr/bin/python3 -I "$LIBDIR/savestate-trace"
     ;;
   floorp-setup)
     /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup"

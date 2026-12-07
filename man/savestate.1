@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-03" "desktop\-savestate 1.3.0" "User Commands"
+.TH SAVESTATE 1 "2026-12-07" "desktop\-savestate 1.3.1" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -117,6 +117,18 @@ leftovers of the old script install, the service, the KWin script (loaded, and n
 to remember desktops), desktop memory and what happened to the restore at this login,
 logout and shutdown detection, and whether Plasma reopens apps at login. Ends with this
 boot's restore and logout log. Paste its output when reporting a problem.
+.TP
+.B savestate trace
+For problems that come and go (voices cutting out, people dropping from a game you host,
+robotic audio): records, every second, how your router and the internet answer, network
+traffic and errors, audio skips in PipeWire, memory and CPU stalls, and what Desktop Save
+States does (freezing, unfreezing, moving apps to swap), until you press Ctrl+C. Press
+Enter whenever something goes wrong to mark the moment. Then it writes
+\fI~/savestate\-trace\-DATE\-TIME.txt\fR: each problem, what was going on around it,
+and what it points to, including whether Desktop Save States was busy around the
+problems more often than chance. It only watches (and keeps its own terminal from being
+frozen while it records). Record once normally and once after \fBsavestate pause\fR to
+compare.
 .TP
 .B savestate floorp\-setup
 Give each virtual desktop its own copy of Floorp. See \fBFLOORP\fR.
@@ -518,6 +530,11 @@ Plasma restarted the Floorp copies without their profiles. \fBsavestate doctor\f
 it on the \(lqFloorp at login\(rq line; \fBsavestate start\fR fixes the setting. Close
 the extra windows before you next log out, or Floorp reopens them as part of Desktop 1's
 session.
+.TP
+Voices cut out, audio sounds robotic, or people drop from a game you host
+Run \fBsavestate trace\fR during a session where it happens, press Enter each time it
+does, and report the file it writes. A frozen app that keeps its audio open can make
+other audio stutter; the report names such apps.
 .TP
 "Old home\-folder install found"
 Run \fB/usr/bin/savestate migrate\fR once.

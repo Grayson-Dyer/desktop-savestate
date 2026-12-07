@@ -1,6 +1,6 @@
 # Maintainer: Grayson Dyer <https://github.com/Grayson-Dyer>
 pkgname=desktop-savestate
-pkgver=1.3.0
+pkgver=1.3.1
 pkgrel=1
 pkgdesc="Freeze apps on KDE Plasma virtual desktops you aren't using; resume them exactly where they were"
 arch=('any')
@@ -19,6 +19,7 @@ source=()
 check() {
   cd "$startdir"
   python3 tests/test_daemon.py > /dev/null
+  python3 tests/test_trace.py > /dev/null
 }
 
 package() {

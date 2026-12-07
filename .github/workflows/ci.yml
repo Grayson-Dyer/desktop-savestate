@@ -22,6 +22,9 @@ jobs:
       - name: Daemon tests
         run: python3 tests/test_daemon.py
 
+      - name: Trace tests
+        run: python3 tests/test_trace.py
+
       - name: KWin script simulation
         run: node tests/sim_kwin.js
 
