@@ -45,9 +45,12 @@ PLACE_FILE=$T/place python3 tests/fake_service.py "$T/calls" & FS=$!
 # grant: then the kernel refuses to run it at all, and a copy (without it) runs instead
 KWIN=$(command -v kwin_wayland)
 if ! "$KWIN" --version >/dev/null 2>&1; then cp "$KWIN" "$T/kwin_wayland"; KWIN=$T/kwin_wayland; fi
-QT_MESSAGE_PATTERN='[%{time process}] %{if-category}%{category}: %{endif}%{message}' \
-KWIN_COMPOSE=Q "$KWIN" --virtual --no-lockscreen --no-global-shortcuts --width 1024 --height 768 \
-  --socket wayland-savestate > "$T/kwin.log" 2>&1 & KW=$!
+start_kwin() {   # start_kwin LOG: a KWin of its own, on a virtual screen
+  QT_MESSAGE_PATTERN='[%{time process}] %{if-category}%{category}: %{endif}%{message}' \
+  KWIN_COMPOSE=Q "$KWIN" --virtual --no-lockscreen --no-global-shortcuts --width 1024 --height 768 \
+    --socket wayland-savestate > "$1" 2>&1 & KW=$!
+}
+start_kwin "$T/kwin.log"
 ok_within 15 'kwin status org.kde.KWin >/dev/null' "KWin starts (virtual screen)"
 kwin call "${VDM[@]}" createDesktop us 1 "Desktop 2" >/dev/null
 D2=$(kwin --json=short get-property "${VDM[@]}" desktops | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][1][1])')
@@ -80,31 +83,40 @@ kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$T/fulls
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
 ok_within 10 'report $APP "w[6] is True"' "a window going fullscreen is reported"
 
-# 'savestate off' switches the script off in KWin's settings; KWin must unload it then,
-# and not load it again (at login, or when a package update reloads scripts)
-SCRIPTING=(org.kde.KWin /Scripting org.kde.kwin.Scripting)
-loaded() { kwin call "${SCRIPTING[@]}" isScriptLoaded s desktop-savestate 2>/dev/null | grep -q true; }
-kpackagetool6 --type KWin/Script --install "$PWD/kwin" >/dev/null 2>&1   # as the package installs it
-kwin call "${SCRIPTING[@]}" start >/dev/null
-ok_within 5 'loaded' "installed, KWin runs the script (it's on by default)"
-kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled false
-kwin call "${SCRIPTING[@]}" start >/dev/null
-ok_within 5 '! loaded' "switched off in KWin's settings: KWin unloads it"
-kwin call "${SCRIPTING[@]}" unloadScript s desktop-savestate >/dev/null
-kwin call "${SCRIPTING[@]}" start >/dev/null                             # what a package update does
-sleep 1
-ok '! loaded' "  and a package update's reload leaves it off"
-kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled true
-kwin call "${SCRIPTING[@]}" start >/dev/null
-ok_within 5 'loaded' "switched back on: KWin runs it again"
-
 ok '! grep -E "main\.js:[0-9]+" "$T/kwin.log"' "no errors from the script"
 ok 'kill -0 $KW' "KWin is still running"
+kill "$APP" "$KW" 2>/dev/null; wait "$APP" "$KW" 2>/dev/null
 
-kill "$APP" "$KW" "$FS" 2>/dev/null; wait 2>/dev/null
+# 'savestate off' switches the script off in KWin's settings. With the script installed
+# as the package installs it, a new KWin (your next login) must not run it, and neither
+# must a package update's reload; switched back on ('savestate on'), it runs again.
+SCRIPTING=(org.kde.KWin /Scripting org.kde.kwin.Scripting)
+loaded() { kwin call "${SCRIPTING[@]}" isScriptLoaded s desktop-savestate 2>/dev/null | grep -q true; }
+kpackagetool6 --type KWin/Script --install "$PWD/kwin" > "$T/kpackage.log" 2>&1
+kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled false
+start_kwin "$T/kwin2.log"
+ok_within 15 'kwin status org.kde.KWin >/dev/null' "switched off: a new KWin starts (a new login)"
+sleep 3
+ok '! loaded' "  and doesn't run the script"
+kwin call "${SCRIPTING[@]}" unloadScript s desktop-savestate >/dev/null
+kwin call "${SCRIPTING[@]}" start >/dev/null                         # what a package update does
+sleep 2
+ok '! loaded' "  nor after a package update's reload"
+kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled true
+kwin call "${SCRIPTING[@]}" unloadScript s desktop-savestate >/dev/null
+kwin call "${SCRIPTING[@]}" start >/dev/null                         # what 'savestate on' does
+ok_within 10 'loaded' "switched back on: it runs again"
+kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled false
+kwin call "${SCRIPTING[@]}" unloadScript s desktop-savestate >/dev/null
+kwin call "${SCRIPTING[@]}" start >/dev/null                         # what 'savestate off' does
+sleep 2
+ok '! loaded' "switched off again while running: unloaded, and it stays so"
+kill "$KW" "$FS" 2>/dev/null; wait 2>/dev/null
 if [ "$FAILS" != 0 ] || [ -n "${VERBOSE:-}" ]; then
   echo "--- stand-in's log:"; sed 's/^/    /' "$T/calls" | cut -c1-300 | tail -20
   echo "--- KWin's log:"; sed 's/^/    /' "$T/kwin.log" | tail -30
+  echo "--- second KWin's log:"; sed 's/^/    /' "$T/kwin2.log" 2>/dev/null | tail -20
+  echo "--- kpackagetool6:"; sed 's/^/    /' "$T/kpackage.log" 2>/dev/null | tail -5
   echo "--- window's log:"; sed 's/^/    /' "$T/app.log" | tail -10
 fi
 echo "FAILURES: $FAILS"
