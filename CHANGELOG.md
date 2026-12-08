@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-07
+
+### Fixed
+- While turned off, every command warned "Old home-folder install found": the mask that
+  `savestate off` puts on the service (a link to /dev/null) sits where the old installer
+  kept its service file, and was taken for it. `savestate migrate` run while off would
+  also have removed that mask; now it finds nothing to migrate and leaves it.
+
 ## [1.3.2] - 2026-12-07
 
 ### Added
@@ -341,7 +349,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.3
 [1.3.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.2
 [1.3.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.1
 [1.3.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.0

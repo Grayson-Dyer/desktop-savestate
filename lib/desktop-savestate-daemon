@@ -130,7 +130,7 @@ BUS_OPEN_FILES = 16384
 # the service notes the most it sees and who holds them, in the log and `savestate doctor`.
 # A program leaking connections is what used up those open files.
 BUS_CROWDED = 300
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 

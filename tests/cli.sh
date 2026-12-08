@@ -64,7 +64,7 @@ ok '[[ "$out" != *"move to swap"* && "$out" == *"FROZEN APP"* ]]' "status: servi
 rm -f "$T/down"; mkdir -p "$T/slice/app-test-1.scope"; printf 'populated 1\nfrozen 0\n' > "$T/slice/app-test-1.scope/cgroup.events"
 out=$(SAVESTATE_LIBDIR="$PWD/lib" SAVESTATE_TRACE_MAX=3 SAVESTATE_TRACE_DIR="$T/home" ss trace < /dev/null); rc=$?
 report=$(find "$T/home" -maxdepth 1 -name "savestate-trace-*.txt" | head -1)
-ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.3\.2" "$report"' \
+ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.3\.3" "$report"' \
    "trace: records, stops after its time, writes the report"
 ok '[[ "$out" == *"Full report: $report"* && "$out" == *"WHAT IT POINTS TO"* ]]' "trace: shows the summary and where the report is"
 
@@ -78,8 +78,10 @@ cat > "$F/bin/systemctl" <<'EOS'
 #!/bin/bash
 echo "systemctl $*" >> "$FAKE/calls"
 case "$*" in
-  *"mask --now"*) echo masked > "$FAKE/enabled"; echo inactive > "$FAKE/state" ;;
-  *unmask*) echo enabled > "$FAKE/enabled" ;;
+  *"mask --now"*) echo masked > "$FAKE/enabled"; echo inactive > "$FAKE/state"
+    mkdir -p "$HOME/.config/systemd/user"           # (as systemd masks: a link to /dev/null)
+    ln -sf /dev/null "$HOME/.config/systemd/user/desktop-savestate.service" ;;
+  *unmask*) echo enabled > "$FAKE/enabled"; rm -f "$HOME/.config/systemd/user/desktop-savestate.service" ;;
   *restart*) [ "$(cat "$FAKE/enabled")" = masked ] && exit 1; echo active > "$FAKE/state" ;;
   *is-enabled*) cat "$FAKE/enabled" ;;
   *is-active*) cat "$FAKE/state"; [ "$(cat "$FAKE/state")" = active ] ;;
@@ -128,6 +130,10 @@ out=$(sf doctor)
 ok '[[ "$out" == *"Turned off with '"'"'savestate off'"'"' on 20"*"Everything of it is off"* ]]' "doctor: checks the off state"
 out=$(sf status)
 ok '[[ "$out" == *"State: OFF"*"savestate on"* ]]' "status: says it's off"
+ok '[[ "$out" != *"Old home-folder install"* ]]' "  and its mask isn't taken for an old install"
+out=$(sf migrate)
+ok '[[ "$out" == *"No old home-folder install"* ]] && [ "$(readlink "$T/home/.config/systemd/user/desktop-savestate.service")" = /dev/null ]' \
+   "migrate while off: nothing to migrate, the mask stays"
 : > "$F/calls"
 for c in start pause resume why layout; do
   out=$(sf "$c"); rc=$?
@@ -141,6 +147,7 @@ ok '[[ "$out" != *"✗"* ]] && [ "$(grep -c "^desktop-savestateEnabled" "$F/kwin
 out=$(sf on); rc=$?
 ok '[ $rc = 0 ] && [ ! -e "$T/home/.config/desktop-savestate/off" ] && [ ! -e "$OVR" ]' \
    "on: its file and the message-bus override are gone"
+ok '[[ "$out" != *"Old home-folder install"* ]]' "on: no false warning about an old install"
 ok '[ "$(cat "$F/enabled")" = enabled ] && [ "$(cat "$F/state")" = active ] && grep -q "^desktop-savestateEnabled=true" "$F/kwinrc"' \
    "on: unmasked, started, and on in KWin's settings"
 ok '[ "$(cat "$F/loaded")" = true ] && [[ "$out" == *"✓ background service running"*"✓ KWin script loaded"* ]]' \

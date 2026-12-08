@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.3.2
+VERSION=1.3.3
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -316,8 +316,11 @@ PYDOC
     | grep -E "restore|place  |saved layout|session |new login|running|\[warn\]|\[error\]" | tail -n 20 | sed 's/^/  /'
 }
 
-old_install_present() {
-  [ -e "$HOME/.local/bin/desktop-savestate-daemon" ] || [ -e "$HOME/.config/systemd/user/$SERVICE" ] \
+old_install_present() {   # (the old installer's service file, not the mask 'savestate off'
+                          # puts in the same place: that's a link to /dev/null)
+  local unit="$HOME/.config/systemd/user/$SERVICE"
+  [ -e "$HOME/.local/bin/desktop-savestate-daemon" ] \
+    || { [ -e "$unit" ] && [ "$(readlink -f "$unit")" != /dev/null ]; } \
     || [ -d "$HOME/.local/share/kwin/scripts/desktop-savestate" ]
 }
 
