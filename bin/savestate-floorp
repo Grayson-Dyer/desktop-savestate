@@ -11,6 +11,10 @@ fi
 # shellcheck source=/dev/null
 source "$CONF"   # FLOORP_CMD (array), FLOORP_ROOT, FLOORP_MAIN_NAME, FLOORP_MAIN_DIR
 
+# Desktop Save States turned off ('savestate off'): plain Floorp, as if it weren't
+# installed (and without asking the service or KWin anything)
+if [[ -e "$HOME/.config/desktop-savestate/off" ]]; then exec "${FLOORP_CMD[@]}" "$@"; fi
+
 # A Floorp reopened after login carries on with the session it saved at logout, as it
 # would if Plasma had restarted it: Floorp's own one-time "resume" flag (only while the
 # profile isn't running, so Floorp itself isn't writing this file).

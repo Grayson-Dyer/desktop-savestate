@@ -22,6 +22,9 @@ jobs:
       - name: Daemon tests
         run: python3 tests/test_daemon.py
 
+      - name: Trace tests
+        run: python3 tests/test_trace.py
+
       - name: KWin script simulation
         run: node tests/sim_kwin.js
 
@@ -63,13 +66,13 @@ jobs:
 
       - name: Install KWin, Plasma, the widget viewer and Python D-Bus
         run: |
-          pacman -Syu --noconfirm --needed kwin plasma-workspace plasma-desktop plasma5support \
-            plasma-sdk qt6-declarative qt6-wayland python-dbus python-gobject dbus
+          pacman -Syu --noconfirm --needed kwin plasma-workspace plasma-desktop plasma-sdk \
+            qt6-declarative qt6-wayland qqc2-desktop-style breeze python-dbus python-gobject dbus
           useradd -m tester
           chown -R tester .
 
-      - name: Panel widget in real Plasma (no screen)
-        run: su tester -c tests/plasma_widget.sh
+      - name: Panel widget in real Plasma (no screen), with pictures of it
+        run: su tester -c "WIDGET_SHOTS=1 tests/plasma_widget.sh"
 
       - name: KWin script in a real KWin (virtual screen)
         if: ${{ !cancelled() }}

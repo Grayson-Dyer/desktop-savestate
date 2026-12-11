@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<!-- Desktop Save States widget: turned off or not running -->
+  <defs>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#dfe3e8"/>
+      <stop offset="1" stop-color="#9aa3ae"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9b1bb"/>
+      <stop offset="1" stop-color="#77808c"/>
+    </linearGradient>
+  </defs>
+  <path d="M10 19 L21 9 H55 L45 19 Z" fill="#eef1f4" stroke="#5d6672" stroke-opacity="0.6" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M45 19 L55 9 V45 L45 56 Z" fill="url(#side)" stroke="#5d6672" stroke-opacity="0.6" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect x="9" y="19" width="36" height="37" rx="5" fill="url(#front)" stroke="#5d6672" stroke-opacity="0.65" stroke-width="1.5"/>
+  <!-- power -->
+  <path d="M21.5 31 A10 10 0 1 0 32.5 31" fill="none" stroke="#4a525d" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M27 27 V37" fill="none" stroke="#4a525d" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

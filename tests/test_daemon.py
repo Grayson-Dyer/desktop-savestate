@@ -4,6 +4,7 @@ class Obj:
     def __init__(self,*a,**k): pass
 dbus.service.Object = Obj
 dbus.service.method = lambda *a, **k: (lambda f: f)
+dbus.service.signal = lambda *a, **k: (lambda f: f)
 dbus.lowlevel = types.ModuleType("dbus.lowlevel"); dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED = 1; dbus.lowlevel.HANDLER_RESULT_HANDLED = 0
 dbus.mainloop = types.ModuleType("dbus.mainloop"); glibmod = types.ModuleType("dbus.mainloop.glib")
 glibmod.DBusGMainLoop = lambda **k: None
@@ -16,6 +17,8 @@ floorp_timers = []
 bus_timers = []
 refreeze_timers = []
 mem_timers = []
+widget_timers = []    # the panel widget's message (Changed), and problems going stale
+trouble_timers = []
 _timer_ids = {}
 def _add_timer(lst, f, *args):
     """Fake GLib timer: kept in a list the test can fire; returns an id like GLib."""
@@ -34,11 +37,12 @@ def _add_seconds(s, f, *a):
     return _add_timer(_which(f), f, *a)
 def _which(f):
     return {"_save_now": save_timers, "_queue_reclaim": reclaim_timers, "check_memory": mem_timers,
-            "_relaunch_floorp": floorp_timers, "check_bus": bus_timers}.get(f.__name__, timers)
+            "_relaunch_floorp": floorp_timers, "check_bus": bus_timers,
+            "_expire_trouble": trouble_timers}.get(f.__name__, timers)
 def _add_ms(ms, f, *a):
     timer_secs[f.__name__] = ms / 1000
     return _add_timer({"check_bus": bus_timers, "_end_drain": refreeze_timers, "check_memory": mem_timers,
-                       "_queue_reclaim": reclaim_timers}.get(f.__name__, delay_timers), f, *a)
+                       "_queue_reclaim": reclaim_timers, "_send_changed": widget_timers}.get(f.__name__, delay_timers), f, *a)
 child_watches = []   # (pid, callback, args): processes the service asked GLib to watch
 def finish_children():
     """Wait for the processes the service started and report their ends, as GLib would."""
@@ -902,7 +906,7 @@ assert o["swap_when"] == "low-ram" and o["keep_free"] == 8 * GiB and o["free"] =
 assert [a["scope"] for a in o["apps"]][:2] == ["app-huge-1.scope", "app-keeper-4.scope"], "biggest first"
 d.SaveState().KeepRunning("app-mid-2.scope", True)
 assert fz("app-mid-2.scope") == "0" and "app-mid-2.scope" in d.kept
-assert {a["scope"]: a for a in json.loads(d.SaveState().Overview())["apps"]}["app-mid-2.scope"]["state"] == "running"
+assert {a["scope"]: a for a in json.loads(d.SaveState().Overview())["apps"]}["app-mid-2.scope"]["state"] == "kept"
 d.SaveState().KeepRunning("app-mid-2.scope", False); assert fz("app-mid-2.scope") == "1"
 d.SaveState().KeepRunning("../../etc", True); d.SaveState().KeepRunning("app-nope.scope", True)
 assert d.kept == set(), "only real app groups"
@@ -912,4 +916,121 @@ r = json.loads(d.doctor_report()); assert r["rules"] == 1 and r["swap"]["when"] 
 for n in list(d.frozen): d.unfreeze(n)
 d.log = _log
 print("low-RAM swapping and rules OK")
+
+# --- 1.4: the panel widget: told when its icon changes, its details, pause, keep in RAM ---
+logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+sent = []
+d.service[0] = types.SimpleNamespace(Changed=lambda news: sent.append(json.loads(news)))
+d.report.update(watch_launches=True, watch_logout=True, watch_shutdown=True, kwin_script="current")
+def upd4(wins): d.SaveState().Update(json.dumps({"current": "Desktop 1", "windows": wins, "script": 3}))
+for n in list(d.frozen): d.unfreeze(n)
+d.trouble.clear(); d.trouble_timer["id"] = 0; trouble_timers.clear(); widget_timers.clear(); d.widget.update(timer=0, sent=None)
+def tell():
+    """The widget's message goes out (its timer), if one is due."""
+    while widget_timers:
+        widget_timers.pop(0)()
+d.changed(); tell(); assert sent and sent[-1]["frozen"] == 0 and sent[-1]["problem"] == "", sent
+sent.clear(); d.changed(); tell(); assert not sent, "the same again: not sent"
+upd4(BIGW)
+assert len(widget_timers) == 1 and timer_secs["_send_changed"] == d.WIDGET_DELAY / 1000, \
+    "five apps froze: one message, a moment later"
+tell(); assert len(sent) == 1 and sent[0]["frozen"] == 5 and not sent[0]["paused"], sent
+upd4(BIGW); tell(); assert len(sent) == 1, "nothing changed: nothing sent"
+upd4(BIGW[:2] + [[802, True] + BIGW[2][2:]]); tell()
+assert len(sent) == 2 and sent[1]["frozen"] == 2, "one came back, two left with their windows"
+assert json.loads(d.SaveState().Summary()) == sent[-1]
+upd4(BIGW); tell(); sent.clear()
+# its details: every app on other desktops, frozen or why not; memory and swap
+d.swap_room = lambda: (8 * GiB, 6 * GiB)
+_real_open(d.EXCLUDE_FILE, "w").write("first\n")
+_real_open(os.path.join(tmp, "app-huge-1.scope", "memory.swap.current"), "w").write(str(GiB))
+upd4(BIGW); tell()
+d.frozen["app-huge-1.scope"]["reclaimed"] = True
+d.kept.add("app-tiny-3.scope"); upd4(BIGW)
+o = json.loads(d.SaveState().Overview()); apps = {a["scope"]: a for a in o["apps"]}
+assert apps["app-huge-1.scope"]["state"] == "swapped" and apps["app-mid-2.scope"]["state"] == "frozen"
+assert apps["app-first-5.scope"]["state"] == "never" and apps["app-first-5.scope"]["why"] == 'On your never-freeze list ("first")'
+assert apps["app-tiny-3.scope"]["state"] == "kept" and apps["app-tiny-3.scope"]["why"] == "You chose to keep it running"
+assert o["frozen_ram"] == 6 * GiB and o["frozen_swap"] == GiB, (o["frozen_ram"], o["frozen_swap"])
+assert o["swap_total"] == 8 * GiB and o["swap_free"] == 6 * GiB and o["problems"] == [] and o["note"] == "", (o["problems"], o["note"])
+assert [a["state"] for a in o["apps"]][:3] == ["swapped", "frozen", "frozen"], "frozen first, biggest first"
+assert [a["scope"] for a in o["apps"]][3:] == ["app-first-5.scope", "app-tiny-3.scope"], "then the others by name"
+_real_open(d.EXCLUDE_FILE, "w").write(""); d.kept.clear(); upd4(BIGW); tell(); sent.clear()
+# pausing from the widget: everything thaws at once, and the reply says so
+r = json.loads(d.SaveState().SetPaused(True))
+assert r["paused"] and r["frozen"] == 0 and os.path.exists(d.PAUSE_FILE) and not d.frozen
+assert all(fz(n) == "0" for n in sizes)
+assert "paused: nothing is frozen until you resume" in logs
+o = json.loads(d.SaveState().Overview())
+assert {a["state"] for a in o["apps"]} == {"paused"} and o["paused"], "what would be frozen, and why it isn't"
+tell(); assert sent[-1]["paused"] and sent[-1]["frozen"] == 0
+logs.clear(); d.SaveState().SetPaused(True); assert not logs, "already paused: nothing to do"
+# ...and resuming: apps on other desktops freeze again right away, not at the next switch
+r = json.loads(d.SaveState().SetPaused(False))
+assert not r["paused"] and r["frozen"] == 5 and not os.path.exists(d.PAUSE_FILE)
+assert all(fz(n) == "1" for n in sizes) and "resumed" in logs
+# paused from outside (an older savestate pause): noticed at the next report
+tell(); sent.clear(); _real_open(d.PAUSE_FILE, "w").close(); upd4(BIGW); tell()
+assert sent[-1]["paused"] and not d.frozen
+os.remove(d.PAUSE_FILE); upd4(BIGW); tell(); assert not sent[-1]["paused"] and len(d.frozen) == 5
+# keep running from the widget: a change the icon doesn't show still reaches it
+sent.clear(); d.SaveState().KeepRunning("app-mid-2.scope", True); tell()
+assert sent and sent[-1]["frozen"] == 4 and sent[-1]["rev"] > 0
+rev = sent[-1]["rev"]; d.SaveState().KeepRunning("app-mid-2.scope", False); tell()
+assert sent[-1]["frozen"] == 5 and sent[-1]["rev"] > rev
+# keep in RAM from the widget: the same rule savestate rule writes
+d.CLI = os.path.abspath("bin/savestate"); os.remove(d.RULES_FILE); sent.clear()
+d.SaveState().KeepInRam("Huge", True); finish_children(); tell()
+assert _real_open(d.RULES_FILE).read() == "huge keep-in-ram\n" and d.app_rules("app-huge-1.scope") == {"keep-in-ram": True}
+assert sent and json.loads(d.SaveState().Overview())["apps"][0]["keep_in_ram"]
+d.SaveState().KeepInRam("huge", False); finish_children()
+assert _real_open(d.RULES_FILE).read() == "" and d.app_rules("app-huge-1.scope") == {}
+d.SaveState().KeepInRam("../x; rm -rf ~", True); assert not child_watches, "only app ids"
+# problems: shown until fixed, or until a while after they last happened
+sent.clear()
+os.remove(os.path.join(tmp, "app-mid-2.scope", "cgroup.freeze")); os.mkdir(os.path.join(tmp, "app-mid-2.scope", "cgroup.freeze"))
+upd4(BIGW[:1] + BIGW[2:] + [[801, True] + BIGW[1][2:]]); tell()
+assert sent[-1]["problem"] == "error" and sent[-1]["problems"] == 1, sent
+p = json.loads(d.SaveState().Overview())["problems"]
+assert p == [{"level": "error", "text": "Couldn't unfreeze mid: Is a directory", "fix": "Run: savestate thaw-all"}], p
+assert len(trouble_timers) == 1 and timer_secs["_expire_trouble"] == d.TROUBLE_FOR + 1
+os.rmdir(os.path.join(tmp, "app-mid-2.scope", "cgroup.freeze")); mk("app-mid-2.scope")
+upd4(BIGW); tell(); assert sent[-1]["problem"] == "" and not d.trouble, "it worked later: gone"
+d.note_trouble("swap:x", "warning", "Couldn't move x to swap: No space left on device"); tell()
+assert sent[-1]["problem"] == "warning"
+clock[0] += d.TROUBLE_FOR + 2; trouble_timers.pop()(); tell()
+assert sent[-1]["problem"] == "" and not d.trouble and not trouble_timers, "stale: gone, and nothing left to time"
+_real_open(d.RULES_FILE, "w").write("huge keep-in-rm\n"); upd4(BIGW); tell()
+assert sent[-1]["problem"] == "warning"
+assert d.problems() == [{"level": "warning", "text": 'rules.txt line 1: "keep-in-rm" isn\'t a setting',
+                         "fix": "Fix it with: savestate rules"}]
+_time.sleep(0.02); _real_open(d.RULES_FILE, "w").write("huge keep-in-ram\n"); upd4(BIGW); tell()
+assert sent[-1]["problem"] == "", "fixed: gone"
+d.report.update(kwin_script="from before 1.3: run 'savestate start' (or log out and in)", watch_logout=False)
+assert [p["text"] for p in d.problems()] == [
+    "KWin is running an older copy of its part, so games going fullscreen aren't noticed",
+    "Can't tell when you log out, so frozen apps might not get to save first"]
+d.report.update(kwin_script="current", watch_logout=True)
+# RAM runs low with no room in swap: that's shown too
+d.swap_room = lambda: (0, 0); d.note_swap_room()
+assert d.problems()[0]["text"] == "There's no swap, so frozen apps can't leave RAM"
+d.swap_room = lambda: (8 * GiB, 100 << 20); d.note_swap_room()
+assert d.problems()[0]["text"].startswith("Swap is almost full (0.1 GiB left)")
+d.swap_room = lambda: (8 * GiB, 6 * GiB); d.note_swap_room(); assert d.problems() == []
+for n in list(d.frozen): d.unfreeze(n)
+tell(); d.service[0] = None; d.log = _log
+print("panel widget OK")
+
+# --- turned off ('savestate off'): it doesn't start, and says why ---
+os.makedirs(d.CONF_DIR, exist_ok=True)
+open(d.OFF_FILE, "w").close()
+said = []; d.log = lambda *a: said.append(" ".join(map(str, a)))
+try:
+    d.main(); raise AssertionError("it started while turned off")
+except SystemExit as e:
+    assert e.code == 0, "a clean exit: systemd mustn't restart it"
+assert said == ["turned off ('savestate off'): not starting. Turn it back on with: savestate on"], said
+assert not d.frozen, "nothing touched"
+os.remove(d.OFF_FILE); d.log = _log
+print("turned off OK")
 print("daemon tests OK")

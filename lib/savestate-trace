@@ -1,0 +1,936 @@
+#!/usr/bin/env python3
+# savestate trace: record, second by second, what your network, your audio, your PC and
+# Desktop Save States are doing, then write a report about every moment something went
+# wrong (the network stalled, audio skipped, the PC stalled, or you pressed Enter), with
+# everything that was going on around it. Started by 'savestate trace'; stops on Ctrl+C
+# (or after 6 hours). It only watches (and keeps its own terminal from being frozen).
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import threading
+import time
+
+UID = os.getuid()
+APP_SLICE = (os.environ.get("SAVESTATE_APP_SLICE")
+             or f"/sys/fs/cgroup/user.slice/user-{UID}.slice/user@{UID}.service/app.slice")
+CONF_DIR = os.path.join(os.path.expanduser("~"), ".config", "desktop-savestate")
+VERSION = os.environ.get("SAVESTATE_VERSION", "?")
+OUT_DIR = os.environ.get("SAVESTATE_TRACE_DIR") or os.path.expanduser("~")
+RAW_DIR = os.path.join(os.path.expanduser("~"), ".cache", "desktop-savestate")
+INTERNET = os.environ.get("SAVESTATE_TRACE_HOST", "1.1.1.1")
+MAX_SECONDS = float(os.environ.get("SAVESTATE_TRACE_MAX", 6 * 3600))
+PROC = os.environ.get("SAVESTATE_PROC", "/proc")              # tests point these elsewhere
+SYS_NET = os.environ.get("SAVESTATE_SYS_NET", "/sys/class/net")
+PING_EVERY = 0.5          # seconds between pings, to the router and to the internet
+NEAR = 5                  # "around a problem" = within this many seconds of it
+BEFORE, AFTER = 10, 5     # seconds shown before and after each problem in the details
+
+
+# ---------------------------------------------------------------- reading the system
+
+def slurp(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def default_route(route_text):
+    """(interface, router address) of the default route in /proc/net/route, or (None, None)."""
+    best = None
+    for line in route_text.splitlines()[1:]:
+        f = line.split()
+        if len(f) < 8 or f[1] != "00000000":
+            continue
+        try:
+            gw, flags, metric = int(f[2], 16), int(f[3], 16), int(f[6])
+        except ValueError:
+            continue
+        if not flags & 0x1:                       # RTF_UP
+            continue
+        if best is None or metric < best[0]:
+            ip = ".".join(str(gw >> s & 0xFF) for s in (0, 8, 16, 24)) if flags & 0x2 else None
+            best = (metric, f[0], ip)
+    return (best[1], best[2]) if best else (None, None)
+
+
+def netdev(text, iface):
+    """Counters of one interface from /proc/net/dev."""
+    for line in text.splitlines():
+        name, sep, rest = line.partition(":")
+        if sep and name.strip() == iface:
+            v = [int(x) for x in rest.split()]
+            return {"rx": v[0], "rxerr": v[2], "rxdrop": v[3], "tx": v[8], "txerr": v[10], "txdrop": v[11]}
+    return {}
+
+
+def snmp(text):
+    """UDP and TCP counters from /proc/net/snmp."""
+    rows, out = {}, {}
+    for line in text.splitlines():
+        proto, _, rest = line.partition(":")
+        rows.setdefault(proto, []).append(rest.split())
+    for proto, keys in (("Udp", ("InErrors", "RcvbufErrors", "SndbufErrors")), ("Tcp", ("RetransSegs",))):
+        pair = rows.get(proto, [])
+        if len(pair) >= 2:
+            table = dict(zip(pair[0], pair[1]))
+            for k in keys:
+                if k in table:
+                    out[f"{proto.lower()}_{k}"] = int(table[k])
+    return out
+
+
+def psi(text):
+    """Total stall time (µs) from a /proc/pressure file: {"some": n, "full": n}."""
+    out = {}
+    for line in text.splitlines():
+        kind, _, rest = line.partition(" ")
+        m = re.search(r"\btotal=(\d+)", rest)
+        if m:
+            out[kind] = int(m.group(1))
+    return out
+
+
+def fields(text, keys):
+    """Numbers after 'Key:' or 'key ' in /proc/meminfo or /proc/vmstat style text."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.replace(":", " ").split()
+        if len(parts) >= 2 and parts[0] in keys:
+            try:
+                out[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
+    return out
+
+
+PING_REPLY = re.compile(r"^\[(\d+(?:\.\d+)?)\] .*icmp_seq=(\d+)\b.*\btime=([\d.]+) ms")
+PING_LOST = re.compile(r"^\[(\d+(?:\.\d+)?)\] no answer yet for icmp_seq=(\d+)")
+
+
+def parse_ping(line, seqs):
+    """Note one line of 'ping -D -O' in seqs: {seq: [sent at, round trip ms or None]}.
+    True if it was an answer."""
+    m = PING_REPLY.match(line)
+    if m:
+        t, seq, rtt = float(m.group(1)), int(m.group(2)), float(m.group(3))
+        seqs[seq] = [t - rtt / 1000, rtt]          # a late answer replaces "no answer yet"
+        return True
+    m = PING_LOST.match(line)
+    if m:
+        t, seq = float(m.group(1)), int(m.group(2))
+        seqs.setdefault(seq, [t - PING_EVERY, None])
+    return False
+
+
+class PwTop:
+    """Reads 'pw-top -b': which audio streams and devices skip (their ERR count grows)."""
+    def __init__(self):
+        self.name_col, self.last = None, {}
+
+    def line(self, line, now):
+        """Returns [(node name, how many new errors, node id)] for this line."""
+        if line.startswith("S ") and " ID " in line and "NAME" in line:
+            self.name_col = line.index("NAME")
+            return []
+        toks = line.split()
+        if len(toks) < 10 or not toks[1].isdigit() or not toks[8].isdigit():
+            return []
+        nid, err = int(toks[1]), int(toks[8])
+        name = (line[self.name_col:] if self.name_col and len(line) > self.name_col else toks[-1])
+        name = name.strip().lstrip("+").strip() or toks[-1]
+        prev = self.last.get(nid)
+        self.last[nid] = (name, err)
+        if prev and prev[0] == name and err > prev[1]:
+            return [(name, err - prev[1], nid)]
+        return []
+
+
+def stream_pids(dump):
+    """{node id: process id} from 'pw-dump' output: the node's own process id, else its
+    client's (a stream of a PulseAudio program carries that program's own id)."""
+    try:
+        objs = json.loads(dump)
+    except ValueError:
+        return {}
+    props = {o.get("id"): ((o.get("info") or {}).get("props") or {}) for o in objs if isinstance(o, dict)}
+    out = {}
+    for o in objs:
+        if not isinstance(o, dict) or not str(o.get("type", "")).endswith(":Node"):
+            continue
+        p = props.get(o.get("id"), {})
+        pid = p.get("application.process.id") or props.get(p.get("client.id"), {}).get("application.process.id")
+        try:
+            if pid:
+                out[o["id"]] = int(pid)
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def scope_of(cgroup_text):
+    """The app scope (directly under app.slice) in a /proc/<pid>/cgroup text, or None."""
+    for line in cgroup_text.splitlines():
+        path = line.partition("::")[2]
+        if "/app.slice/" in path:
+            return path.split("/app.slice/", 1)[1].split("/")[0]
+    return None
+
+
+def journal_line(line):
+    """(time, message) from a 'journalctl -o short-unix' line, or None."""
+    head, _, rest = line.rstrip("\n").partition(" ")
+    try:
+        t = float(head)
+    except ValueError:
+        return None
+    _host, _, rest = rest.partition(" ")
+    ident, sep, msg = rest.partition(": ")
+    return t, (msg if sep else rest)
+
+
+# ---------------------------------------------------------------- recording
+
+def say(text=""):
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+class Recorder:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.events = []                  # (time, kind, text)
+        self.pings = {}                   # "router" / "internet" -> {seq: [sent, rtt or None]}
+        self.samples = []                 # one dict a second
+        self.notes = []                   # what couldn't be recorded, and other facts
+        self.procs = []
+        self.stopping = threading.Event()
+        self.start = time.time()
+        self.iface, self.router = default_route(slurp(f"{PROC}/net/route"))
+        self.frozen = {}
+        self.daemon_pid, self.pid_checked = None, -1e9
+        self.paused = os.path.exists(os.path.join(CONF_DIR, "paused"))
+        self.live = {"seq": {}, "event": 0, "said": 0.0, "audio": {}}
+        self.answers = set()              # ping targets that answered at least once
+
+    def event(self, t, kind, text):
+        with self.lock:
+            self.events.append((t, kind, text))
+
+    def note(self, text):
+        with self.lock:
+            if text not in self.notes:
+                self.notes.append(text)
+
+    def spawn(self, cmd, **kw):
+        try:
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=kw.pop("stderr", subprocess.DEVNULL),
+                                 stdin=subprocess.DEVNULL, text=True, errors="replace",
+                                 start_new_session=True, **kw)
+        except OSError:
+            return None
+        self.procs.append(p)
+        return p
+
+    def thread(self, fn, *args):
+        threading.Thread(target=fn, args=args, daemon=True).start()
+
+    # each of these runs in its own thread
+    def ping(self, label, host):
+        seqs = self.pings.setdefault(label, {})
+        p = self.spawn(["ping", "-D", "-O", "-n", "-i", str(PING_EVERY), "-W", "2", host],
+                       stderr=subprocess.PIPE)
+        if p is None:
+            self.note(f"couldn't ping {label} ({host}): ping isn't installed")
+            return
+        for line in p.stdout:
+            with self.lock:
+                if parse_ping(line, seqs):
+                    self.answers.add(label)
+        if not self.stopping.is_set():
+            err = (p.stderr.read() or "").strip().splitlines()
+            self.note(f"couldn't ping {label} ({host})" + (f": {err[-1]}" if err else ""))
+
+    def follow(self, kind, cmd):
+        p = self.spawn(cmd)
+        if p is None:
+            return
+        for line in p.stdout:
+            got = journal_line(line)
+            if got and got[1].strip():
+                self.event(got[0], kind, got[1].strip())
+
+    def pipewire(self):
+        line_buffered = ["stdbuf", "-oL"] if shutil.which("stdbuf") else []
+        p = self.spawn(line_buffered + ["pw-top", "-b"]) if shutil.which("pw-top") else None
+        if p is None:
+            self.note("audio not recorded: pw-top isn't installed")
+            return
+        reader, owners, looked = PwTop(), {}, -1e9
+        for line in p.stdout:
+            for name, n, nid in reader.line(line, time.time()):
+                if nid not in owners and time.monotonic() - looked > 10:
+                    looked = time.monotonic()           # (pw-dump lists everything: not often)
+                    try:
+                        dump = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=10).stdout
+                    except (OSError, subprocess.SubprocessError):
+                        dump = ""
+                    for node, pid in stream_pids(dump).items():
+                        owners[node] = scope_of(slurp(f"{PROC}/{pid}/cgroup"))
+                scope = owners.get(nid)
+                whose = ""
+                if scope:
+                    whose = f" [{short_app(scope)}{', frozen' if self.frozen.get(scope) else ''}]"
+                self.event(time.time(), "audio", f"{name} skipped (+{n}){whose}")
+        if not self.stopping.is_set():
+            self.note("audio not recorded: pw-top stopped (is PipeWire running?)")
+
+    def marks(self):
+        try:
+            for line in sys.stdin:
+                t = time.time()
+                self.event(t, "mark", line.strip() or "you pressed Enter here")
+                say(f"  {clock(t)}  marked")
+        except (OSError, ValueError):
+            pass
+
+    # the main thread
+    def scan_frozen(self, now):
+        try:
+            names = [n for n in os.listdir(APP_SLICE) if n.endswith((".scope", ".service"))]
+        except OSError:
+            return
+        seen = {}
+        for n in names:
+            m = re.search(r"^frozen (\d)", slurp(f"{APP_SLICE}/{n}/cgroup.events"), re.M)
+            if m:
+                seen[n] = m.group(1) == "1"
+        if self.frozen or self.samples:
+            for n, f in seen.items():
+                if f != self.frozen.get(n, False):
+                    self.event(now, "freeze" if f else "thaw", n)
+        self.frozen = seen
+
+    def helpers(self):
+        """How many 'savestate-swap' processes (moving frozen apps to swap) are running."""
+        if not (self.daemon_pid and os.path.exists(f"{PROC}/{self.daemon_pid}")):
+            self.daemon_pid = None
+            if time.monotonic() - self.pid_checked < 30:
+                return 0
+            self.pid_checked = time.monotonic()
+            try:
+                out = subprocess.run(["systemctl", "--user", "show", "-p", "MainPID", "--value",
+                                      "desktop-savestate.service"], capture_output=True, text=True, timeout=5)
+                self.daemon_pid = int(out.stdout.strip() or 0) or None
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return 0
+            if not self.daemon_pid:
+                return 0
+        try:
+            tasks = os.listdir(f"{PROC}/{self.daemon_pid}/task")
+        except OSError:
+            return 0
+        kids = [k for t in tasks for k in slurp(f"{PROC}/{self.daemon_pid}/task/{t}/children").split()]
+        return sum(slurp(f"{PROC}/{k}/comm").strip() == "savestate-swap" for k in kids)
+
+    def counters(self):
+        c = {}
+        if self.iface:
+            c.update(netdev(slurp(f"{PROC}/net/dev"), self.iface))
+            try:
+                c["carrier"] = int(slurp(f"{SYS_NET}/{self.iface}/carrier_changes") or 0)
+            except ValueError:
+                pass
+        c.update(snmp(slurp(f"{PROC}/net/snmp")))
+        v6 = fields(slurp(f"{PROC}/net/snmp6"), ("Udp6RcvbufErrors",))
+        if "Udp6RcvbufErrors" in v6:
+            c["udp_RcvbufErrors"] = c.get("udp_RcvbufErrors", 0) + v6["Udp6RcvbufErrors"]
+        for res in ("cpu", "memory", "io"):
+            for kind, v in psi(slurp(f"{PROC}/pressure/{res}")).items():
+                c[f"psi_{res}_{kind}"] = v
+        c.update(fields(slurp(f"{PROC}/vmstat"), ("pswpin", "pswpout")))
+        return c
+
+    def sample(self, now, prev, prev_t):
+        cur = self.counters()
+        mem = fields(slurp(f"{PROC}/meminfo"), ("MemAvailable", "SwapTotal", "SwapFree"))
+        s = {"t": now, "free": mem.get("MemAvailable", 0) * 1024,
+             "swap": (mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) * 1024,
+             "helpers": self.helpers(), "frozen": sum(self.frozen.values())}
+        dt = max(now - prev_t, 1e-3) if prev else 1.0
+        for k, v in cur.items():
+            if prev and k in prev:
+                s[k] = max(v - prev[k], 0) / dt
+        s["off"] = os.path.exists(os.path.join(CONF_DIR, "off"))      # 'savestate off'
+        paused = os.path.exists(os.path.join(CONF_DIR, "paused"))
+        if paused != self.paused:
+            self.paused = paused
+            self.event(now, "service", "you paused Desktop Save States" if paused
+                       else "you resumed Desktop Save States")
+        s["paused"] = paused
+        return s, cur
+
+    def say_live(self, now):
+        """Tell the person, as it happens, when something went wrong (a few seconds late:
+        a ping isn't lost until its time is up)."""
+        lost = set()
+        with self.lock:
+            for label, seqs in self.pings.items():
+                if label not in self.answers:
+                    continue                     # it doesn't answer pings at all: nothing to say
+                seq = self.live["seq"].get(label, 0)          # (ping counts from 1)
+                while seq + 1 in seqs and seqs[seq + 1][0] < now - 3:
+                    seq += 1
+                    if seqs[seq][1] is None:
+                        lost.add(label)
+                self.live["seq"][label] = seq
+            new = self.events[self.live["event"]:]
+            self.live["event"] = len(self.events)
+        skipped = set()                          # streams shown at most 3 times, then once more
+        for _t, kind, text in new:
+            if kind == "audio":
+                name = text.split(" skipped")[0]
+                shown = self.live["audio"].get(name, 0)
+                if shown < 3:
+                    skipped.add(name)
+                elif shown == 3:
+                    self.live["audio"][name] = 4
+                    say(f"  {clock(now)}  '{name}' keeps skipping (a frozen app holding its audio open?);"
+                        " not shown again")
+        if not lost and not skipped or now - self.live["said"] < 5:
+            return
+        self.live["said"] = now
+        for name in skipped:
+            self.live["audio"][name] = self.live["audio"].get(name, 0) + 1
+        parts = [f"no answer from {'your router' if w == 'router' else 'the internet'}" for w in sorted(lost)]
+        if skipped:
+            parts.append("audio skipped: " + ", ".join(sorted(skipped))[:80])
+        say(f"  {clock(now - 3)}  " + "; ".join(parts))
+
+    def run(self):
+        if self.router:
+            self.thread(self.ping, "router", self.router)
+        else:
+            self.note("no router found (no default route): only the internet is pinged")
+        self.thread(self.ping, "internet", INTERNET)
+        self.thread(self.follow, "service", ["journalctl", "--user", "-u", "desktop-savestate", "-f",
+                                             "-n", "0", "-o", "short-unix", "--no-pager"])
+        probe = subprocess.run(["journalctl", "-k", "-n", "1", "-q", "--no-pager"],
+                               capture_output=True, text=True)
+        if probe.stdout.strip():
+            self.thread(self.follow, "kernel", ["journalctl", "-k", "-f", "-n", "0", "-p", "warning",
+                                                "-o", "short-unix", "--no-pager"])
+        else:
+            self.note("kernel messages not recorded (your user can't read the system journal)")
+        self.thread(self.pipewire)
+        self.thread(self.marks)
+        prev, prev_t, tick, said = None, time.time(), 0, time.monotonic()
+        while not self.stopping.is_set():
+            now = time.time()
+            self.scan_frozen(now)
+            if tick % 5 == 0:
+                s, cur = self.sample(now, prev, prev_t)
+                if prev is not None:
+                    self.samples.append(s)
+                prev, prev_t = cur, now
+                self.say_live(now)
+                if time.monotonic() - said >= 300:
+                    said = time.monotonic()
+                    say(f"  {clock(now)}  recording ({span(now - self.start)} so far)")
+                if now - self.start >= MAX_SECONDS:
+                    say(f"  {clock(now)}  stopping after {span(MAX_SECONDS)}")
+                    break
+            tick += 1
+            self.stopping.wait(0.2)
+
+    def finish(self):
+        self.stopping.set()
+        for p in self.procs:
+            try:
+                p.terminate()
+            except OSError:
+                pass
+        time.sleep(0.3)
+
+
+# ---------------------------------------------------------------- the report
+
+def clock(t):
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
+def span(seconds):
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def binom_tail(k, n, p):
+    """Chance of k or more hits in n tries when each hits with chance p."""
+    p = min(max(p, 0.0), 1.0)
+    return sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1))
+
+
+def ping_trouble(seqs, end, slow_by):
+    """Seconds (int) when a ping target answered late or not at all, the target's normal
+    round trip (ms) and how many answers there were. Lone misses only count if the target
+    almost never misses (some routers ignore a ping now and then)."""
+    rows = sorted((s, v[0], v[1]) for s, v in seqs.items() if v[0] < end - 3)
+    rtts = [r for _, _, r in rows if r is not None]
+    if not rtts:
+        return {}, None, 0
+    med = statistics.median(rtts)
+    limit = med + slow_by
+    bad = [rtt is None or rtt > limit for _, _, rtt in rows]
+    rare = sum(bad) / len(bad) < 0.03
+    out = {}
+    for i, (_seq, sent, rtt) in enumerate(rows):
+        if not bad[i]:
+            continue
+        run = (i > 0 and bad[i - 1]) or (i + 1 < len(bad) and bad[i + 1])
+        if run or rare:
+            out.setdefault(int(sent), []).append(rtt)
+    return out, med, len(rtts)
+
+
+def analyze(samples, events, pings, info, notes=()):
+    """The report, as text."""
+    if not samples:
+        return "Nothing was recorded (it was stopped right away).\n"
+    t0, t1 = samples[0]["t"], samples[-1]["t"]
+    by_sec = {int(s["t"]): s for s in samples}
+    ping_secs = {}
+    for label, seqs in pings.items():
+        if not any(rtt is not None for _sent, rtt in seqs.values()):
+            continue                               # it never answered: not checked
+        for sent, rtt in seqs.values():
+            ping_secs.setdefault(label, {}).setdefault(int(sent), []).append(rtt)
+    events = sorted(events)
+    trouble = {}                                   # second -> {kind: [details]}
+
+    def flag(t, kind, detail):
+        trouble.setdefault(int(t), {}).setdefault(kind, []).append(detail)
+
+    medians, answered = {}, {}
+    for label in ("router", "internet"):
+        bad, med, n = ping_trouble(pings.get(label, {}), t1 + 3, 100 if label == "router" else 150)
+        medians[label], answered[label] = med, n
+        for sec, rtts in bad.items():
+            flag(sec, label, rtts)
+
+    # Audio: a stream that skips nearly all the time (a frozen app holding its audio
+    # open does) is reported once, not as a problem every second
+    audio_secs = {}
+    for t, kind, text in events:
+        if kind == "audio":
+            audio_secs.setdefault(text.split(" skipped")[0], set()).add(int(t))
+    length = max(t1 - t0, 1)
+    constant = {n for n, secs in audio_secs.items() if len(secs) >= 30 and len(secs) >= 0.3 * length}
+    for t, kind, text in events:
+        if kind == "audio" and text.split(" skipped")[0] not in constant:
+            flag(t, "audio", text.split(" skipped")[0])
+        elif kind == "mark":
+            flag(t, "mark", text)
+        elif kind == "kernel" and re.search(r"link is down|link down|tx timeout|transmit queue|"
+                                            r"timed out|reset adapter|firmware|disassoc|deauth", text, re.I):
+            flag(t, "link", text)
+    udp_normal = statistics.median([s.get("udp_RcvbufErrors", 0) for s in samples])
+    for s in samples:
+        if s.get("carrier", 0) > 0:
+            flag(s["t"], "link", "the network link went down and up")
+        if s.get("rxerr", 0) + s.get("txerr", 0) > 0:
+            flag(s["t"], "nic", f"{s.get('rxerr', 0) + s.get('txerr', 0):.0f} network errors")
+        if s.get("udp_RcvbufErrors", 0) >= max(50, 5 * udp_normal):
+            flag(s["t"], "udp", f"{s['udp_RcvbufErrors']:.0f} network packets dropped by a program "
+                                "that didn't read them in time")
+        if s.get("psi_memory_full", 0) >= 200_000:
+            flag(s["t"], "stall", f"every program waited {s['psi_memory_full'] / 1000:.0f} ms for memory")
+
+    # Problems: flagged seconds, merged when less than 8 s apart (a stalled audio graph,
+    # for one, reports in bursts)
+    secs = sorted(trouble)
+    episodes = []
+    for sec in secs:
+        if episodes and sec - episodes[-1]["end"] <= 7:
+            episodes[-1]["end"] = sec
+        else:
+            episodes.append({"start": sec, "end": sec})
+    for ep in episodes:
+        ep["kinds"] = {}
+        for sec in range(ep["start"], ep["end"] + 1):
+            for kind, details in trouble.get(sec, {}).items():
+                ep["kinds"].setdefault(kind, []).extend(details)
+
+    # What Desktop Save States did, and how often it does something anyway
+    busy = set()
+    for t, kind, text in events:
+        if kind in ("freeze", "thaw") or (kind == "service" and not text.startswith("you ")):
+            busy.add(int(t))
+    for s in samples:
+        if s.get("helpers"):
+            busy.add(int(s["t"]))
+
+    def near_busy(a, b):
+        return any(x in busy for x in range(a - NEAR, b + NEAR + 1))
+
+    base = sum(near_busy(int(s["t"]), int(s["t"])) for s in samples) / len(samples)
+    frozen_audio = sorted({re.search(r"\[(.+), frozen\]", text).group(1) for t, kind, text in events
+                           if kind == "audio" and ", frozen]" in text})
+    linked = [ep for ep in episodes if near_busy(ep["start"], ep["end"])]
+    for ep in episodes:
+        a, b = ep["start"] - NEAR, ep["end"] + NEAR + 1
+        did = []
+        if any(by_sec.get(x, {}).get("helpers") for x in range(a, b)):
+            did.append("moving apps to swap")
+        for kind, verb in (("freeze", "froze"), ("thaw", "unfroze")):
+            names = sorted({text for t, k, text in events if k == kind and a <= t < b})
+            if names:
+                did.append(f"{verb} {', '.join(short_app(n) for n in names[:3])}"
+                           + (f" and {len(names) - 3} more" if len(names) > 3 else ""))
+        if not did and any(k == "service" and not text.startswith("you ") and a <= t < b
+                           for t, k, text in events):
+            did.append("logged something (see the details)")
+        ep["dss"] = "; ".join(did)
+
+    out = []
+    w = out.append
+    w(f"Desktop Save States trace: {time.strftime('%Y-%m-%d %H:%M', time.localtime(t0))} to "
+      f"{clock(t1)[:5]} ({span(t1 - t0)})")
+    w(f"desktop-savestate {info.get('version', '?')}, kernel {info.get('kernel', '?')}, "
+      f"PipeWire {info.get('pipewire', '?')}")
+    net = info.get("iface") or "no network found"
+    if info.get("iface"):
+        net += f" ({'Wi-Fi' if info.get('wifi') else 'cable'}" + (f", driver {info['driver']}" if info.get("driver") else "") + ")"
+    w(f"Network: {net}; router {info.get('router') or '?'}, internet test {info.get('internet')}")
+    for label in ("router", "internet"):
+        if answered.get(label):
+            w(f"  {label} normally answers in {medians[label]:.1f} ms")
+        elif pings.get(label):
+            w(f"  the {label} test never answered (it may ignore pings), so it wasn't checked")
+    paused = [s.get("paused") or s.get("off") for s in samples]
+    off = [bool(s.get("off")) for s in samples]
+    state = ("turned off (savestate off) the whole time" if all(off)
+             else "paused the whole time" if all(paused)
+             else "running the whole time" if not any(paused)
+             else f"paused or off for {span(sum(paused))} of it")
+    w(f"Desktop Save States: {state}" + (f"; {info['swap']}" if info.get("swap") else ""))
+    for n in notes:
+        w(f"  Note: {n}")
+    w("")
+
+    w("WHAT HAPPENED")
+    if not episodes:
+        w("  Nothing went wrong while this was recording: the network, audio and PC all kept up.")
+        w("  If people still dropped, record again during a session where it happens.")
+    else:
+        marks = sum("mark" in ep["kinds"] for ep in episodes)
+        w(f"  {len(episodes)} problem{'s' if len(episodes) != 1 else ''}"
+          + (f" ({marks} marked by you)" if marks else "") + ":")
+        for ep in episodes[:40]:
+            w(f"    {clock(ep['start'])}  {describe(ep)}")
+            if ep["dss"]:
+                w(f"              (Desktop Save States around it: {ep['dss']})")
+        if len(episodes) > 40:
+            w(f"    ... and {len(episodes) - 40} more (see the details)")
+    if constant:
+        w("")
+        w("  Audio that skipped the whole time (not counted above):")
+        for n in sorted(constant):
+            w(f"    {n}: skipped in {len(audio_secs[n])} of {int(length)} seconds")
+        w("    A stream that skips nonstop usually belongs to a frozen app that keeps its audio")
+        w("    open, which can make other audio (like Discord) stutter or sound robotic.")
+    w("")
+
+    w("WHAT IT POINTS TO")
+    for line in verdict(episodes, linked, base, info, constant, paused, frozen_audio, all(off)):
+        w(f"  {line}")
+    w("")
+
+    if episodes:
+        w("DETAILS (for troubleshooting): each problem, with the seconds around it")
+        w("  router/internet: worst answer that second in ms (- = no answer); up/down: Mbit/s;")
+        w("  cpu/mem/io: ms that programs waited for each, that second; swap: MB/s moved out")
+        w("  to swap; free: GB of RAM free; moving: Desktop Save States helpers moving frozen")
+        w("  apps to swap; frozen: apps frozen")
+        for ep in episodes[:40]:
+            w("")
+            w(f"  {clock(ep['start'])}: {describe(ep)}")
+            w("    time      router internet    up  down  cpu  mem   io swap  free moving frozen")
+            for sec in range(ep["start"] - BEFORE, ep["end"] + AFTER + 1):
+                s = by_sec.get(sec)
+                if s is None:
+                    continue
+                w("    " + table_row(sec, s, ping_secs, sec in trouble))
+            shown, skips = [], {}
+            for t, kind, text in events:
+                if kind == "audio":
+                    name = text.split(" skipped")[0]
+                    if ep["start"] - 2 <= t < ep["end"] + 3 and name not in constant:
+                        m = re.search(r"\(\+(\d+)\)(.*)$", text)
+                        key = (int(t), name, m.group(2) if m else "")
+                        if key not in skips:
+                            shown.append((t, kind, key))
+                        skips[key] = skips.get(key, 0) + (int(m.group(1)) if m else 1)
+                elif ep["start"] - BEFORE <= t < ep["end"] + AFTER + 1:
+                    shown.append((t, kind, text))
+            for t, kind, text in shown:
+                if kind == "audio":
+                    text = f"{text[1]} skipped (+{skips[text]}){text[2]}"
+                w(f"    {clock(t)}.{int(t % 1 * 10)}  {label_of(kind)}: {text[:150]}")
+    return "\n".join(out) + "\n"
+
+
+def describe(ep):
+    k = ep["kinds"]
+    parts = []
+    length = ep["end"] - ep["start"] + 1
+    if "link" in k:
+        parts.append("the network connection dropped")
+    if "router" in k:
+        parts.append(f"no answer from your router for about {length} s" if any(r is None for v in k["router"] for r in v)
+                     else "your router answered slowly")
+    if "internet" in k and "router" not in k:
+        parts.append("the internet stopped answering" if any(r is None for v in k["internet"] for r in v)
+                     else "the internet answered slowly")
+    if "nic" in k:
+        parts.append(k["nic"][0])
+    if "udp" in k:
+        parts.append(k["udp"][0])
+    if "stall" in k:
+        parts.append(k["stall"][0])
+    if "audio" in k:
+        parts.append("audio skipped: " + ", ".join(sorted(set(k["audio"])))[:70])
+    if "mark" in k:
+        parts.append("you marked it" + (f" ({k['mark'][0]})" if k["mark"][0] != "you pressed Enter here" else ""))
+    return "; ".join(parts)
+
+
+APPID_RE = re.compile(      # the same as the service's
+    r"^app-(?:flatpak-)?(.+?)(?:-[0-9A-Za-z]+\.scope|@[0-9A-Za-z]*\.service|\.scope|\.service)$")
+
+
+def short_app(scope):
+    """app-org.mozilla.firefox-1234.scope -> org.mozilla.firefox (as 'savestate' names apps)"""
+    m = APPID_RE.match(scope)
+    return m.group(1) if m else scope
+
+
+def label_of(kind):
+    return {"freeze": "Desktop Save States froze", "thaw": "Desktop Save States unfroze",
+            "service": "Desktop Save States", "kernel": "kernel", "audio": "audio",
+            "mark": "you"}.get(kind, kind)
+
+
+def worst(ping_secs, label, sec):
+    rtts = ping_secs.get(label, {}).get(sec)
+    if not rtts:
+        return "    "
+    if any(r is None for r in rtts):
+        return "   -"
+    return f"{max(rtts):4.0f}" if max(rtts) >= 10 else f"{max(rtts):4.1f}"
+
+
+def table_row(sec, s, ping_secs, flagged):
+    def ms(key):
+        return f"{s.get(key, 0) / 1000:4.0f}"
+    return (f"{clock(sec)}{'*' if flagged else ' '}  {worst(ping_secs, 'router', sec)}     "
+            f"{worst(ping_secs, 'internet', sec)}  {s.get('tx', 0) * 8 / 1e6:4.1f}  {s.get('rx', 0) * 8 / 1e6:4.1f} "
+            f"{ms('psi_cpu_some')} {ms('psi_memory_some')} {ms('psi_io_some')} "
+            f"{s.get('pswpout', 0) * 4096 / 1e6:4.0f} {s.get('free', 0) / 2**30:5.1f} "
+            f"{s.get('helpers', 0):6d} {s.get('frozen', 0):6d}")
+
+
+def verdict(episodes, linked, base, info, constant, paused, frozen_audio=(), off_all=False):
+    lines = []
+    if frozen_audio:
+        lines.append(f"Audio of {', '.join(frozen_audio)} kept skipping while Desktop Save States had "
+                     f"{'it' if len(frozen_audio) == 1 else 'them'} frozen. A frozen app that keeps its "
+                     "audio open can hold up other audio on the same device, which sounds like robotic "
+                     "or cut-off voices: Desktop Save States is involved. Until that's fixed, keep "
+                     f"{'that app' if len(frozen_audio) == 1 else 'those apps'} running while you play "
+                     "(Meta+K, or 'savestate exclude').")
+    n = len(episodes)
+    kinds = {}
+    for ep in episodes:
+        for k in ep["kinds"]:
+            kinds[k] = kinds.get(k, 0) + 1
+    if n:
+        k = len(linked)
+        if all(paused):
+            lines.append(f"Desktop Save States was {'turned off' if off_all else 'paused'} for the whole "
+                         "recording, so it didn't cause these.")
+        elif k == 0 and not frozen_audio:
+            lines.append("Desktop Save States wasn't doing anything around any of these problems: "
+                         "it isn't the cause.")
+        elif k == 0:
+            pass
+        elif n < 3:
+            lines.append(f"Desktop Save States was doing something around {k} of {'it' if n == 1 else 'them'} "
+                         "(see above). With so few problems that may be coincidence: a longer recording, "
+                         "or one made with it paused (savestate pause), would tell.")
+        elif k / n >= 0.5 and binom_tail(k, n, base) < 0.05:
+            lines.append(f"Desktop Save States was busy around {k} of the {n} problems, far more "
+                         f"often than chance (it's busy around {base:.0%} of all moments): it's likely "
+                         "involved. The details show what it was doing each time.")
+        else:
+            lines.append(f"Desktop Save States was busy around {k} of the {n} problems, but it's busy "
+                         f"around {base:.0%} of all moments anyway, so that's about what chance gives: "
+                         "probably not the cause.")
+    if kinds.get("link"):
+        lines.append(f"Your network connection itself dropped {kinds['link']} time(s): the network "
+                     f"adapter lost its link{' (driver ' + info['driver'] + ')' if info.get('driver') else ''}. "
+                     "That's the cable, the router's port, or the adapter's driver, not a program.")
+    lost = sum(1 for ep in episodes if any(r is None for v in ep["kinds"].get("router", []) for r in v))
+    slow = sum(1 for ep in episodes if "router" in ep["kinds"]) - lost
+    where = "Wi-Fi" if info.get("wifi") else "cable, router port or network adapter"
+    if lost:
+        lines.append(f"{lost} time(s) your PC lost contact with your own router. Everything online "
+                     f"stalls when that happens: the problem is between this PC and the router (the "
+                     f"{where}), not the game or the internet.")
+    if slow:
+        lines.append(f"{slow} time(s) your router answered very slowly: that's usually the {where}, or "
+                     "this PC being too busy to notice the answers in time (the cpu and mem columns "
+                     "in the details show that).")
+    only_net = sum(1 for ep in episodes if "internet" in ep["kinds"] and "router" not in ep["kinds"])
+    if only_net:
+        lines.append(f"{only_net} time(s) the internet stalled while your router answered fine: that's "
+                     "past your router (your internet connection), or your upload was full at the "
+                     "time (the 'up' column in the details shows how much was going out).")
+    if kinds.get("udp") and not kinds.get("router") and not kinds.get("internet"):
+        lines.append("A program on this PC didn't read its network data in time while the network "
+                     "was fine: it was paused or overloaded at those moments (the game you host, or "
+                     "Discord).")
+    if kinds.get("audio") or constant:
+        lines.append("Audio skipped on this PC (in PipeWire), which you hear as robotic or cut-off "
+                     "voices even when the network is fine.")
+    if kinds.get("stall"):
+        lines.append("Your PC stalled waiting for memory: RAM was nearly full.")
+    marks_only = [ep for ep in episodes if set(ep["kinds"]) == {"mark"}]
+    if marks_only:
+        lines.append(f"{len(marks_only)} of your marks had nothing wrong on this PC's side within a few "
+                     "seconds: the network, audio and PC were fine, so those problems were most likely "
+                     "on the other people's end (or between them and you).")
+    if not lines:
+        lines.append("Nothing to point at.")
+    return lines
+
+
+# ---------------------------------------------------------------- start
+
+def own_scope():
+    """The app scope this runs in (the terminal's), if it's one Desktop Save States manages."""
+    return scope_of(slurp(f"{PROC}/self/cgroup"))
+
+
+def service(*args, json_out=False):
+    """Call the service over D-Bus (never starting it); its answer, or None."""
+    cmd = ["busctl", "--user", "--auto-start=no"] + (["--json=short"] if json_out else []) + [
+        "call", "local.savestate", "/local/savestate", "local.savestate", *args]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def already_kept(scope):
+    try:
+        data = json.loads(json.loads(service("Overview", json_out=True) or "{}")["data"][0])
+        return any(a.get("scope") == scope and a.get("kept") for a in data.get("apps", []))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
+def system_info(rec):
+    info = {"version": VERSION, "kernel": os.uname().release, "internet": INTERNET,
+            "iface": rec.iface, "router": rec.router}
+    if rec.iface:
+        info["wifi"] = os.path.exists(f"{SYS_NET}/{rec.iface}/wireless")
+        try:
+            info["driver"] = os.path.basename(os.readlink(f"{SYS_NET}/{rec.iface}/device/driver"))
+        except OSError:
+            pass
+    try:
+        out = subprocess.run(["pipewire", "--version"], capture_output=True, text=True, timeout=5).stdout
+        found = re.findall(r"(\d+\.\d+\.\d+)", out)
+        info["pipewire"] = found[-1] if found else "?"
+    except (OSError, subprocess.SubprocessError):
+        info["pipewire"] = "not found"
+    try:
+        out = subprocess.run(["busctl", "--user", "--auto-start=no", "call", "local.savestate",
+                              "/local/savestate", "local.savestate", "SwapStatus"],
+                             capture_output=True, text=True, timeout=5).stdout
+        m = re.match(r'^s "(.*)"\s*$', out.strip())
+        if m:
+            info["swap"] = m.group(1)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return info
+
+
+def main():
+    rec = Recorder()
+    stamp = time.strftime("%Y-%m-%d-%H%M", time.localtime(rec.start))
+    report_path = os.path.join(OUT_DIR, f"savestate-trace-{stamp}.txt")
+
+    def stop(*_):
+        rec.stopping.set()
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    info = system_info(rec)
+    scope = own_scope()
+    keep = bool(scope) and not already_kept(scope) and service("KeepRunning", "sb", scope, "true") is not None
+    say("Recording what your network, audio, PC and Desktop Save States do, every second.")
+    say("  Press Enter whenever something goes wrong (someone drops, voices cut out): that")
+    say("  marks the moment. Press Ctrl+C when you're done. It only watches; it also keeps")
+    say("  this terminal from being frozen while it records.")
+    say(f"  Network: {rec.iface or 'none found'}, router {rec.router or '?'}, internet test {INTERNET}")
+    say()
+    try:
+        rec.run()
+    except KeyboardInterrupt:
+        pass
+    rec.finish()
+    if keep:
+        service("KeepRunning", "sb", scope, "false")
+    with rec.lock:
+        events, pings = list(rec.events), {k: dict(v) for k, v in rec.pings.items()}
+        notes = list(rec.notes)
+    report = analyze(rec.samples, events, pings, info, notes)
+    try:
+        os.makedirs(RAW_DIR, exist_ok=True)
+        raw = os.path.join(RAW_DIR, f"trace-{stamp}.json")
+        with open(raw, "w") as f:
+            json.dump({"info": info, "samples": rec.samples, "events": events,
+                       "pings": {k: sorted(v.values()) for k, v in pings.items()}}, f)
+        report += f"\n(raw data: {raw})\n"
+    except OSError:
+        pass
+    try:
+        with open(report_path, "w") as f:
+            f.write(report)
+    except OSError as e:
+        say(f"\nCouldn't write {report_path}: {e}\n")
+        say(report)
+        return 1
+    say()
+    say(report.split("DETAILS")[0].rstrip())
+    say()
+    say(f"Full report: {report_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

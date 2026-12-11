@@ -2,13 +2,14 @@ PREFIX  ?= /usr
 DESTDIR ?=
 PKG      = desktop-savestate
 
-.PHONY: install uninstall test integration
+.PHONY: install uninstall test integration plasma
 
 install:
 	install -Dm755 bin/savestate                $(DESTDIR)$(PREFIX)/bin/savestate
 	install -Dm755 bin/savestate-floorp         $(DESTDIR)$(PREFIX)/bin/savestate-floorp
 	install -Dm755 lib/desktop-savestate-daemon $(DESTDIR)$(PREFIX)/lib/$(PKG)/desktop-savestate-daemon
 	install -Dm755 lib/savestate-floorp-setup   $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-floorp-setup
+	install -Dm755 lib/savestate-trace          $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-trace
 	install -Dm644 kwin/metadata.json           $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/metadata.json
 	install -Dm644 kwin/contents/code/main.js   $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/contents/code/main.js
 	install -Dm644 systemd/$(PKG).service       $(DESTDIR)$(PREFIX)/lib/systemd/user/$(PKG).service
@@ -18,7 +19,8 @@ install:
 	install -Dm644 share/settings.conf          $(DESTDIR)$(PREFIX)/share/$(PKG)/settings.conf
 	install -Dm644 share/rules.txt              $(DESTDIR)$(PREFIX)/share/$(PKG)/rules.txt
 	install -Dm644 plasmoid/metadata.json      $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/metadata.json
-	install -Dm644 plasmoid/contents/ui/main.qml $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/contents/ui/main.qml
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/contents/ui plasmoid/contents/ui/*
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/plasma/plasmoids/local.savestate.widget/contents/images plasmoid/contents/images/*
 	install -Dm644 assets/logo.svg              $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/desktop-savestate.svg
 	install -Dm644 man/savestate.1              $(DESTDIR)$(PREFIX)/share/man/man1/savestate.1
 	install -Dm644 completions/savestate.fish   $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/savestate.fish
@@ -33,6 +35,7 @@ install:
 
 test:
 	python3 tests/test_daemon.py
+	python3 tests/test_trace.py
 	tests/launcher.sh
 	tests/floorp_setup.sh
 	tests/cli.sh
@@ -43,3 +46,10 @@ test:
 integration:
 	dbus-run-session -- tests/integration.sh
 	tests/bus_watch.sh
+
+# The panel widget and the KWin script in real Plasma: a widget viewer with no screen, and
+# a KWin of their own on a virtual screen (needs plasma-sdk, kwin, plasma-desktop and Qt's
+# qml tool; each skips without them). Neither touches your own desktop or settings.
+plasma:
+	tests/plasma_widget.sh
+	tests/real_kwin.sh

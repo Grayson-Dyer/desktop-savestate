@@ -95,6 +95,13 @@ ok 'grep -q "resuming_after_os_restart\", true" $T/main/prefs.js' "already runni
 mv "$T/savestate-profiles/desktop-3" "$T/gone"
 out=$(launch CUR=id3 CLAIM= --)
 ok '[[ "$out" == *"-P main"* ]]' "missing copy: opens your main profile"
+# 10. Turned off ('savestate off'): plain Floorp, and nobody is asked anything
+printf '#!/bin/sh\necho "plain floorp $*"\n' > "$T/bin/floorp"
+touch "$T/home/.config/desktop-savestate/off"; : > "$T/busctl.log"
+out=$(launch CUR=id2 CLAIM=4 -- https://example.com)
+ok '[ "$out" = "plain floorp https://example.com" ]' "turned off: plain Floorp with your link, no profile picked"
+ok '[ ! -s "$T/busctl.log" ]' "turned off: neither the service nor KWin is asked"
+rm -f "$T/home/.config/desktop-savestate/off"
 
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

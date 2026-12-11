@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.3.0
+VERSION=1.3.3
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
 DATADIR="${SAVESTATE_DATA_DIR:-/usr/share/desktop-savestate}"
 CONF_DIR="$HOME/.config/desktop-savestate"
 SERVICE=desktop-savestate.service
+# 'savestate off': this file says so (to the service, the Floorp launcher, the widget and
+# package updates), and an empty file of the same name overrides the package's
+# message-bus setting
+OFF_FILE="$CONF_DIR/off"
+BUS_OVERRIDE="$HOME/.config/systemd/user/dbus-broker.service.d/desktop-savestate.conf"
+BUS_MARK="# Desktop Save States is turned off ('savestate off')"
 
 usage() {
   cat <<'EOF'
@@ -25,7 +31,13 @@ when you come back.
   savestate settings        edit settings (freeze delay, when apps move to swap)
   savestate log             watch what it's doing, live
   savestate start           start it now in this session (it auto-starts at login)
+  savestate off             turn it off completely: nothing of it runs, at all, until
+                            'savestate on' (for testing without it)
+  savestate on              turn it back on
   savestate doctor          check that everything is set up and working
+  savestate trace           record what the network, audio, PC and this service do while
+                            something keeps going wrong (voices cut out, people drop), and
+                            write a report about each time it happens
   savestate floorp-setup    give each virtual desktop its own copy of Floorp
   savestate floorp-undo     go back to one shared Floorp
   savestate migrate         switch from the old home-folder install to this package
@@ -47,12 +59,107 @@ thaw_all() {
   return 0
 }
 
+set_paused() {
+  # Tell the service (only if it's running): it acts at once, and so does the panel widget
+  busctl --user --auto-start=no call local.savestate /local/savestate local.savestate \
+    SetPaused b "$1" >/dev/null 2>&1
+}
+
 ensure_conf() {
   mkdir -p "$CONF_DIR"
   [ -f "$CONF_DIR/never-freeze.txt" ] || cp "$DATADIR/never-freeze.txt" "$CONF_DIR/never-freeze.txt"
 }
 
 kwin_scripting() { busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting "$@"; }
+
+good() { printf '  \033[32m✓\033[0m %-20s %s\n' "$1" "$2"; }
+bad()  { printf '  \033[31m✗\033[0m %-20s %s\n' "$1" "$2"; }
+note() { printf '  \033[33m!\033[0m %-20s %s\n' "$1" "$2"; }
+
+is_off() { [ -e "$OFF_FILE" ]; }
+off_note() { echo "Desktop Save States is turned off: nothing of it runs. Turn it back on with: savestate on" >&2; }
+
+# savestate off: everything that can run, or start it, is stopped and stays so (through
+# logins and package updates) until 'savestate on'. Your settings, rules, saved layout
+# and Floorp copies are kept.
+turn_off() {
+  if [ -n "${SUDO_USER:-}${DOAS_USER:-}" ]; then echo "Run 'savestate off' as yourself, without sudo." >&2; return 1; fi
+  mkdir -p "$CONF_DIR" "${BUS_OVERRIDE%/*}" || return 1
+  printf '%s\n' "Turned off with 'savestate off' on $(date '+%Y-%m-%d %H:%M'): nothing of" \
+    "Desktop Save States runs until 'savestate on'." > "$OFF_FILE"
+  # The KWin script (window watcher, Meta+K): off in KWin's own settings, so it stays off at
+  # login and through updates (System Settings > Window Management > KWin Scripts shows it
+  # unticked); unloaded now, and KWin re-reads its settings, which keeps it unloaded
+  kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled false 2>/dev/null
+  kwin_scripting unloadScript s desktop-savestate >/dev/null 2>&1
+  kwin_scripting start >/dev/null 2>&1
+  # The service: stopped (it unfreezes everything as it stops) and masked, so nothing can
+  # start it again: not your login, not a program asking for it, not a package update
+  systemctl --user mask --now "$SERVICE" >/dev/null 2>&1
+  thaw_all                                        # nothing stays frozen, whatever happened
+  pkill -u "$U" -x savestate-swap 2>/dev/null     # (its helpers end with it; just in case)
+  # The message bus: back to the system's own setting from your next login
+  printf '%s\n' "$BUS_MARK: this empty file" \
+    "# overrides the package's file of the same name. 'savestate on' removes it." > "$BUS_OVERRIDE"
+  systemctl --user daemon-reload >/dev/null 2>&1
+  echo "Desktop Save States is off:"
+  verify_off
+}
+
+# What 'savestate off' promises, checked one by one; false if something isn't so
+verify_off() {
+  local ok=0 enabled active kwin n=0 d val
+  enabled=$(systemctl --user is-enabled "$SERVICE" 2>/dev/null)
+  active=$(systemctl --user is-active "$SERVICE" 2>/dev/null)
+  if [[ "$enabled" == masked* && "$active" != active && "$active" != activating && "$active" != reloading ]]; then
+    good service "stopped, and nothing can start it (masked)"
+  else
+    bad service "${active:-?}, ${enabled:-?} (should be: inactive, masked)"; ok=1
+  fi
+  kwin=$(kwin_scripting isScriptLoaded s desktop-savestate 2>/dev/null)
+  if [[ "$(kreadconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled 2>/dev/null)" != false ]]; then
+    bad "KWin script" "still on in KWin's settings"; ok=1
+  elif [[ "$kwin" == *true* ]]; then
+    bad "KWin script" "still loaded"; ok=1
+  elif [[ -z "$kwin" ]]; then
+    good "KWin script" "off in KWin's settings (KWin can't be asked from here whether it's unloaded)"
+  else
+    good "KWin script" "unloaded, and off in KWin's settings (Meta+K does nothing)"
+  fi
+  for d in "$APP_SLICE"/*/; do              # (its switch: the kernel unfreezes at once)
+    [[ -r "$d/cgroup.freeze" ]] || continue
+    read -r val < "$d/cgroup.freeze"
+    [[ "$val" == 1 ]] && n=$((n + 1))
+  done
+  if [ "$n" = 0 ]; then good "frozen apps" "none"
+  else bad "frozen apps" "$n still frozen (run: savestate thaw-all)"; ok=1; fi
+  if pgrep -u "$U" -f desktop-savestate-daemon >/dev/null 2>&1 || pgrep -u "$U" -x savestate-swap >/dev/null 2>&1; then
+    bad programs "something of it still runs (see: pgrep -af savestate)"; ok=1
+  else
+    good programs "none of its programs running"
+  fi
+  if grep -qF "$BUS_MARK" "$BUS_OVERRIDE" 2>/dev/null; then
+    good "message bus" "back to the system's own setting from your next login"
+  else
+    bad "message bus" "the override in ${BUS_OVERRIDE/#"$HOME"/\~} is missing"; ok=1
+  fi
+  if [ -f "$CONF_DIR/floorp.conf" ]; then
+    good Floorp "its icon opens your normal Floorp (your desktop copies are kept)"
+  fi
+  return $ok
+}
+
+turn_on() {
+  if [ -n "${SUDO_USER:-}${DOAS_USER:-}" ]; then echo "Run 'savestate on' as yourself, without sudo." >&2; return 1; fi
+  rm -f "$OFF_FILE"
+  if grep -qF "$BUS_MARK" "$BUS_OVERRIDE" 2>/dev/null; then
+    rm -f "$BUS_OVERRIDE"
+    rmdir "${BUS_OVERRIDE%/*}" 2>/dev/null
+  fi
+  systemctl --user unmask "$SERVICE" >/dev/null 2>&1
+  kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled true 2>/dev/null
+  echo "Desktop Save States is on again:"
+}
 
 # savestate rule add|remove APP SETTING: change rules.txt (the panel widget uses this).
 # add replaces any setting of the same kind for that app; remove takes it away (a line
@@ -89,6 +196,7 @@ rule_edit() {
 }
 
 start_now() {
+  if is_off; then off_note; return 1; fi
   systemctl --user daemon-reload
   systemctl --user restart "$SERVICE"
   # Unload first: "start" alone keeps an already loaded (possibly older) script
@@ -111,11 +219,15 @@ start_now() {
 }
 
 doctor() {
-  local v p state frag since mode
-  good() { printf '  \033[32m✓\033[0m %-20s %s\n' "$1" "$2"; }
-  bad()  { printf '  \033[31m✗\033[0m %-20s %s\n' "$1" "$2"; }
-  note() { printf '  \033[33m!\033[0m %-20s %s\n' "$1" "$2"; }
+  local v p state frag since mode when
   echo "Desktop Save States doctor"
+  if is_off; then
+    when=$(grep -o '[0-9]\{4\}-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]' "$OFF_FILE" | head -1)
+    echo "  Turned off with 'savestate off'${when:+ on $when}. Checking that it all is:"
+    if verify_off; then echo "Everything of it is off. Turn it back on with: savestate on"
+    else echo "Something above isn't off: run 'savestate off' again."; fi
+    return
+  fi
   if v=$(pacman -Q desktop-savestate 2>/dev/null); then good package "$v"; else bad package "not installed with pacman"; fi
   p=$(command -v savestate)
   if [[ "$p" == /usr/bin/savestate ]]; then good command "$p"
@@ -210,8 +322,11 @@ PYDOC
     | grep -E "restore|place  |saved layout|session |new login|running|\[warn\]|\[error\]" | tail -n 20 | sed 's/^/  /'
 }
 
-old_install_present() {
-  [ -e "$HOME/.local/bin/desktop-savestate-daemon" ] || [ -e "$HOME/.config/systemd/user/$SERVICE" ] \
+old_install_present() {   # (the old installer's service file, not the mask 'savestate off'
+                          # puts in the same place: that's a link to /dev/null)
+  local unit="$HOME/.config/systemd/user/$SERVICE"
+  [ -e "$HOME/.local/bin/desktop-savestate-daemon" ] \
+    || { [ -e "$unit" ] && [ "$(readlink -f "$unit")" != /dev/null ]; } \
     || [ -d "$HOME/.local/share/kwin/scripts/desktop-savestate" ]
 }
 
@@ -261,7 +376,9 @@ fi
 
 case "${1:-status}" in
   status)
-    if [ -e "$CONF_DIR/paused" ]; then
+    if is_off; then
+      echo "State: OFF (turned off with 'savestate off': nothing of it runs). Turn it back on with: savestate on"
+    elif [ -e "$CONF_DIR/paused" ]; then
       echo "State: PAUSED (nothing gets frozen). Run 'savestate resume' to turn it back on."
     else
       echo "State: $(systemctl --user is-active "$SERVICE" 2>/dev/null)"
@@ -289,6 +406,7 @@ case "${1:-status}" in
     [ "$n" -eq 0 ] && echo "(nothing frozen right now)"
     ;;
   why)
+    if is_off; then off_note; exit 1; fi
     /usr/bin/python3 -I -c '
 import dbus
 o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
@@ -296,6 +414,7 @@ print(o.Explain(dbus_interface="local.savestate"))
 ' 2>/dev/null || echo "Can't reach the service. Check: systemctl --user status desktop-savestate"
     ;;
   layout)
+    if is_off; then off_note; exit 1; fi
     /usr/bin/python3 -I -c '
 import dbus
 o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
@@ -307,13 +426,20 @@ print(o.Layout(dbus_interface="local.savestate"))
     echo "Everything unfrozen."
     ;;
   pause)
+    if is_off; then off_note; exit 1; fi
     mkdir -p "$CONF_DIR" && touch "$CONF_DIR/paused"
+    set_paused true
     thaw_all
     echo "Paused: everything unfrozen, nothing will be frozen until 'savestate resume'."
     ;;
   resume)
+    if is_off; then off_note; exit 1; fi
     rm -f "$CONF_DIR/paused"
-    echo "Resumed. Takes effect the next time you switch desktops."
+    if set_paused false; then
+      echo "Resumed: apps on other desktops freeze again."
+    else
+      echo "Resumed. Takes effect once the service runs (savestate start)."
+    fi
     ;;
   exclude)
     ensure_conf
@@ -322,7 +448,10 @@ print(o.Layout(dbus_interface="local.savestate"))
   rules)
     mkdir -p "$CONF_DIR"
     [ -f "$CONF_DIR/rules.txt" ] || cp "$DATADIR/rules.txt" "$CONF_DIR/rules.txt"
-    "${EDITOR:-nano}" "$CONF_DIR/rules.txt" && echo "Saved: takes effect right away."
+    if "${EDITOR:-nano}" "$CONF_DIR/rules.txt"; then
+      if is_off; then echo "Saved: takes effect once it's back on (savestate on)."
+      else echo "Saved: takes effect right away."; fi
+    fi
     ;;
   rule)
     rule_edit "${2:-}" "${3:-}" "${4:-}" || exit 1
@@ -330,13 +459,29 @@ print(o.Layout(dbus_interface="local.savestate"))
   settings)
     mkdir -p "$CONF_DIR"
     [ -f "$CONF_DIR/settings.conf" ] || cp "$DATADIR/settings.conf" "$CONF_DIR/settings.conf"
-    "${EDITOR:-nano}" "$CONF_DIR/settings.conf" && systemctl --user restart "$SERVICE" \
-      && echo "Settings applied (switch desktops once to re-freeze anything that was frozen)."
+    if is_off; then
+      "${EDITOR:-nano}" "$CONF_DIR/settings.conf" && echo "Saved: takes effect once it's back on (savestate on)."
+    else
+      "${EDITOR:-nano}" "$CONF_DIR/settings.conf" && systemctl --user restart "$SERVICE" \
+        && echo "Settings applied (switch desktops once to re-freeze anything that was frozen)."
+    fi
     ;;
   log)
     journalctl --user -u desktop-savestate -n 40 -f -o cat
     ;;
+  off)
+    turn_off || exit 1
+    ;;
+  on)
+    turn_on || exit 1
+    ensure_conf
+    if [ -f "$CONF_DIR/floorp.conf" ]; then     # per-desktop Floorp: keep its setup current
+      /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup" --relink
+    fi
+    start_now || exit 1
+    ;;
   start)
+    if is_off; then off_note; exit 1; fi
     ensure_conf
     if [ -f "$CONF_DIR/floorp.conf" ]; then     # per-desktop Floorp: keep its setup current
       /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup" --relink
@@ -345,6 +490,9 @@ print(o.Layout(dbus_interface="local.savestate"))
     ;;
   doctor)
     doctor
+    ;;
+  trace)
+    SAVESTATE_VERSION=$VERSION SAVESTATE_APP_SLICE=$APP_SLICE exec /usr/bin/python3 -I "$LIBDIR/savestate-trace"
     ;;
   floorp-setup)
     /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup"

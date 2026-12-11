@@ -6,6 +6,46 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-07
+
+### Fixed
+- While turned off, every command warned "Old home-folder install found": the mask that
+  `savestate off` puts on the service (a link to /dev/null) sits where the old installer
+  kept its service file, and was taken for it. `savestate migrate` run while off would
+  also have removed that mask; now it finds nothing to migrate and leaves it.
+
+## [1.3.2] - 2026-12-07
+
+### Added
+- `savestate off` turns Desktop Save States off completely, for testing without it, until
+  `savestate on`, through logins, restarts and package updates: the service is stopped
+  (unfreezing everything) and masked, so neither your login nor any program asking for it
+  over D-Bus can start it; the KWin script is unloaded and switched off in KWin's settings
+  (Meta+K does nothing); the message bus goes back to the system's own setting from your
+  next login; Floorp's icon opens your normal Floorp; the panel widget says it's off and
+  stops asking the service. It checks each of these and shows the result, and `savestate
+  doctor` checks them again. Settings, rules, the saved layout and Floorp copies are kept.
+  While it's off, the commands that would start it say so instead, package updates leave
+  it off, and the service refuses to start even if something tries.
+- `savestate trace` reports say when Desktop Save States was turned off.
+
+### Fixed
+- No more `PyGIDeprecationWarning` lines in the log at startup with newer PyGObject.
+
+## [1.3.1] - 2026-12-07
+
+### Added
+- `savestate trace`, for problems that come and go (voices cutting out, people dropping
+  from a game you host, robotic audio): it records every second how your router and the
+  internet answer, network traffic and errors, audio skips in PipeWire, memory and CPU
+  stalls, kernel network messages, and what Desktop Save States does (freezing,
+  unfreezing, moving apps to swap). Press Enter to mark a moment, Ctrl+C to stop. The
+  report lists each problem with what was going on around it, says what it points to (the
+  link to the router, the internet connection, a program that stopped reading its network
+  data, audio on this PC), and whether Desktop Save States was busy around the problems
+  more often than chance. It names apps whose audio skips nonstop (a frozen app holding
+  its audio open can make other audio stutter).
+
 ## [1.3.0] - 2026-12-03
 
 ### Changed
@@ -309,7 +349,10 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.3
+[1.3.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.2
+[1.3.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.1
 [1.3.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.0
 [1.2.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.1
 [1.2.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.2.0
