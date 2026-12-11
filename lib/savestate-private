@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""savestate private: desktops whose windows stay out of screenshots and screen recordings.
+
+  savestate private                 which desktops are private, and whether they're shown now
+  savestate private on [DESKTOP]    make a desktop private: the one you're on, or a number or name
+  savestate private off [DESKTOP]   make it normal again
+  savestate private show            let screenshots and recordings see them for now
+  savestate private hide            hide them again (as after every login)
+
+The KWin script does the hiding, with KWin's own "exclude from capture" (the window menu's
+"Hide from Screenshots and Screen Recordings"). Which desktops are private is kept in
+KWin's settings (kwinrc, [Script-desktop-savestate] PrivateDesktops) by desktop id, so a
+desktop stays private if you rename or move it. Changing it makes KWin read its settings
+again, and the script with them; showing or hiding goes through the script's shortcuts.
+"""
+import json
+import os
+import subprocess
+import sys
+
+GROUP = "Script-desktop-savestate"
+KEY = "PrivateDesktops"
+OFF_FILE = os.path.expanduser("~/.config/desktop-savestate/off")
+USAGE = """usage: savestate private                 which desktops are private
+       savestate private on [DESKTOP]    make a desktop private (the one you're on, or a number or name)
+       savestate private off [DESKTOP]   make it normal again
+       savestate private show|hide       let screenshots and recordings see them for now / hide them again"""
+
+
+def run(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def bus_json(*args):
+    out = run(["busctl", "--user", "--json=short"] + list(args))
+    try:
+        return json.loads(out) if out else None
+    except ValueError:
+        return None
+
+
+def desktops():
+    """[(position, id, name), ...] in KWin's order, and the id of the desktop you're on."""
+    prop = ["get-property", "org.kde.KWin", "/VirtualDesktopManager", "org.kde.KWin.VirtualDesktopManager"]
+    got = bus_json(*prop, "desktops")
+    if not got:
+        return None, None
+    current = (bus_json(*prop, "current") or {}).get("data")
+    return [(int(pos) + 1, str(did), str(name)) for pos, did, name in got["data"]], current
+
+
+def private_ids():
+    out = run(["kreadconfig6", "--file", "kwinrc", "--group", GROUP, "--key", KEY]) or ""
+    return [i.strip() for i in out.strip().split(",") if i.strip()]
+
+
+def set_private_ids(ids):
+    if ids:
+        ok = run(["kwriteconfig6", "--file", "kwinrc", "--group", GROUP, "--key", KEY, ",".join(ids)])
+    else:
+        ok = run(["kwriteconfig6", "--file", "kwinrc", "--group", GROUP, "--key", KEY, "--delete"])
+    if ok is None:
+        sys.exit("Couldn't change KWin's settings (kwriteconfig6).")
+    # KWin reads its settings again, and the script with them (KWin doesn't answer this)
+    run(["busctl", "--user", "--expect-reply=no", "call", "org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure"])
+
+
+def shortcut(name):
+    return run(["busctl", "--user", "call", "org.kde.kglobalaccel", "/component/kwin",
+                "org.kde.kglobalaccel.Component", "invokeShortcut", "s", name]) is not None
+
+
+def script_running():
+    out = run(["busctl", "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+               "isScriptLoaded", "s", "desktop-savestate"]) or ""
+    return "true" in out
+
+
+def shown_now():
+    """Whether you've let recordings see private desktops (the service knows it from the
+    KWin script); None if the service isn't running."""
+    got = bus_json("--auto-start=no", "call", "local.savestate", "/local/savestate", "local.savestate", "Overview")
+    try:
+        return bool(json.loads(got["data"][0]).get("private", {}).get("shown"))
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def label(desk):
+    pos, _did, name = desk
+    return name if name.lower() == f"desktop {pos}" else f"{name} (desktop {pos})"
+
+
+def pick(arg, desks, current):
+    """The desktop meant by ARG (a number, or a name), or the one you're on."""
+    if not arg:
+        found = [d for d in desks if d[1] == current]
+    elif arg.isdigit():
+        found = [d for d in desks if d[0] == int(arg)]
+    else:
+        found = [d for d in desks if d[2].lower() == arg.lower()]
+    if not found:
+        sys.exit(f'No desktop "{arg}". Your desktops: '
+                 + ", ".join(f"{d[0]} = {d[2]}" for d in desks))
+    return found[0]
+
+
+def warn_if_not_working():
+    if os.path.exists(OFF_FILE):
+        print("! Desktop Save States is turned off, so private desktops aren't kept private "
+              "until: savestate on")
+    elif not script_running():
+        print("! The KWin script isn't running, so private desktops aren't kept private. "
+              "Run: savestate start")
+
+
+def status(desks, current):
+    ids = set(private_ids())
+    private = [d for d in desks if d[1] in ids]
+    normal = [d for d in desks if d[1] not in ids]
+    if not private:
+        print("No private desktops. Make the one you're on private: savestate private on")
+        print("(Its windows then stay out of screenshots and screen recordings.)")
+        return
+    shown = shown_now()
+    print("Private: " + ", ".join(label(d) for d in private))
+    if shown:
+        print("  Their windows SHOW in screenshots and recordings right now: savestate private hide")
+        print("  (or Meta+Shift+P) hides them again.")
+    else:
+        print("  Their windows are hidden from screenshots and screen recordings"
+              + (" (as far as the service knows)" if shown is None else "") + ".")
+        print("  Meta+Shift+P lets recordings see them for now, and hides them again; or:")
+        print("  savestate private show / hide.")
+    if normal:
+        print("Normal: " + ", ".join(label(d) for d in normal))
+    warn_if_not_working()
+
+
+def main(args):
+    if args and args[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return
+    action = args[0] if args else ""
+    if action not in ("", "on", "off", "show", "hide") or len(args) > 2 or (action in ("show", "hide") and len(args) > 1):
+        sys.exit(USAGE)
+    if action in ("show", "hide"):
+        if not shortcut("DesktopSaveStatePrivateShow" if action == "show" else "DesktopSaveStatePrivateHide"):
+            sys.exit("Couldn't reach the KWin script (is it running? savestate start)")
+        print("Private desktops show in screenshots and recordings now (savestate private hide hides them)."
+              if action == "show" else "Private desktops are hidden from screenshots and recordings.")
+        return
+    desks, current = desktops()
+    if desks is None:
+        sys.exit("Can't reach KWin: run this in your Plasma session.")
+    if not action:
+        status(desks, current)
+        return
+    desk = pick(args[1] if len(args) > 1 else "", desks, current)
+    known = {d[1] for d in desks}
+    ids = [i for i in private_ids() if i in known]        # (forget desktops that are gone)
+    if action == "on":
+        if desk[1] in ids:
+            print(f"{label(desk)} is private already.")
+        else:
+            set_private_ids(ids + [desk[1]])
+            print(f"{label(desk)} is private now: its windows stay out of screenshots and screen "
+                  "recordings.")
+            print("Meta+Shift+P lets recordings see private desktops for now (and hides them again).")
+    else:
+        if desk[1] not in ids:
+            print(f"{label(desk)} isn't private.")
+        else:
+            set_private_ids([i for i in ids if i != desk[1]])
+            print(f"{label(desk)} is a normal desktop again.")
+    warn_if_not_working()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

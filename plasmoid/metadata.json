@@ -12,7 +12,7 @@
         "Id": "local.savestate.widget",
         "License": "MIT",
         "Name": "Desktop Save States",
-        "Version": "1.4.0",
+        "Version": "1.5.0",
         "Website": "https://github.com/Grayson-Dyer/desktop-savestate"
     },
     "X-Plasma-API-Minimum-Version": "6.0"

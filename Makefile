@@ -10,6 +10,7 @@ install:
 	install -Dm755 lib/desktop-savestate-daemon $(DESTDIR)$(PREFIX)/lib/$(PKG)/desktop-savestate-daemon
 	install -Dm755 lib/savestate-floorp-setup   $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-floorp-setup
 	install -Dm755 lib/savestate-trace          $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-trace
+	install -Dm755 lib/savestate-private        $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-private
 	install -Dm644 kwin/metadata.json           $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/metadata.json
 	install -Dm644 kwin/contents/code/main.js   $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/contents/code/main.js
 	install -Dm644 systemd/$(PKG).service       $(DESTDIR)$(PREFIX)/lib/systemd/user/$(PKG).service

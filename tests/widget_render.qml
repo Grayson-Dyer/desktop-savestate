@@ -32,7 +32,7 @@ Rectangle {
     readonly property var overview: ({version: "1.4.0", paused: false, note: "", swap_when: "low-ram",
         total: 31.2 * gib, free: 13.1 * gib, keep_free: 7.8 * gib, game: false, low: false,
         swap_total: 40 * gib, swap_free: 36.7 * gib, frozen_ram: 2.9 * gib, frozen_swap: 2.6 * gib,
-        problems: [], apps: apps})
+        private: {desktops: ["Desktop 3"], shown: false}, problems: [], apps: apps})
 
     color: Kirigami.Theme.backgroundColor
     width: column.implicitWidth + 32
@@ -77,8 +77,11 @@ Rectangle {
                      problems: [], tip: true},
                     {mode: "on", summary: {frozen: 2, low: true},
                      overview: Object.assign({}, sheet.overview, {free: 5 * sheet.gib, low: true, game: true,
+                         private: {desktops: ["Desktop 3"], shown: true},
                          keep_free: 15.6 * sheet.gib, swap_free: 1 * sheet.gib, apps: sheet.apps.slice(0, 2)}),
                      problems: [{level: "error", text: "Couldn't unfreeze Steam: Device or resource busy", fix: "Run: savestate thaw-all"},
+                                {level: "warning", text: "Private desktops (Desktop 3) show in screenshots and recordings right now",
+                                 fix: "Hide them again: Meta+Shift+P, or savestate private hide", action: "hide-private"},
                                 {level: "warning", text: "Swap is almost full (1.0 GiB left), so frozen apps can't leave RAM",
                                  fix: "Add more swap, or close apps you don't need"}], tip: false},
                     {mode: "off", summary: {}, overview: null, problems: [], tip: true},

@@ -54,6 +54,13 @@ post_upgrade() {
   done
   _kwin
   echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."
+  if [ "$(vercmp "$2" 1.5.0)" -lt 0 ]; then
+    cat <<'MSG'
+==> New in 1.5: private desktops. 'savestate private on' keeps the desktop you're on
+==>   out of screenshots and screen recordings; Meta+Shift+P lets recordings see it for
+==>   now. And games no longer make frozen apps move to swap while there's room.
+MSG
+  fi
   if [ "$(vercmp "$2" 1.4.0)" -lt 0 ]; then
     cat <<'MSG'
 ==> New in 1.4: the panel widget is an ice cube. Click it to pause or start freezing
@@ -81,6 +88,9 @@ pre_remove() {
   # Stop it everywhere and make sure nothing is left frozen
   for u in $(_users); do
     systemctl --user -M "$u@" stop desktop-savestate.service >/dev/null 2>&1
+    # (private desktops: the script shows the windows it hid from recordings, then goes)
+    _in_session "$u" busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component \
+      invokeShortcut s DesktopSaveStatePrivateShow
     _in_session "$u" busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s desktop-savestate
   done
   for f in /sys/fs/cgroup/user.slice/user-*.slice/user@*.service/app.slice/*/cgroup.freeze; do

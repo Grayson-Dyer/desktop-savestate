@@ -6,6 +6,32 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+### Added
+- Private desktops: `savestate private on` keeps the desktop you're on (or one by number
+  or name) out of screenshots and screen recordings. Anything captured through KWin leaves
+  its windows out, with their menus and dialogs: Spectacle, and the screen sharing of OBS,
+  Discord, browsers and video calls. It's KWin's own "Hide from Screenshots and Screen
+  Recordings", set for every window as it arrives on the desktop and taken off when it
+  leaves; a window you show or hide yourself from its menu keeps your choice.
+  <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (or `savestate private show` / `hide`)
+  lets recordings see them for a while and hides them again, with a message on screen;
+  every login starts with them hidden. The panel widget lists them, warns while they show
+  and has buttons for both. `savestate private` says which desktops are private,
+  `savestate private off` makes one normal. Nothing runs for it while no desktop is
+  private.
+
+### Changed
+- While a game (any fullscreen window) is on screen, frozen apps move to swap at the same
+  line as otherwise, a quarter of RAM free, not half. Moving gigabytes into compressed
+  swap in the middle of a game, with plenty of RAM still free, cost the game memory
+  bandwidth and CPU cache even at idle priority. `SAVESTATE_GAME_KEEP_FREE` still sets
+  more aside for games if you want; a settings file still holding the old default (50)
+  is switched to the new one.
+- `savestate off` shows what private desktops hid before it turns off, so nothing of it
+  is left behind; uninstalling does the same.
+
 ## [1.4.0] - 2026-12-11
 
 ### Changed
@@ -385,7 +411,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.4.0
 [1.3.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.3
 [1.3.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.2

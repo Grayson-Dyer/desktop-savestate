@@ -76,7 +76,7 @@ ok '[[ "$out" == *"once the service runs"* ]]' "resume with the service down: sa
 rm -f "$T/down"; mkdir -p "$T/slice/app-test-1.scope"; printf 'populated 1\nfrozen 0\n' > "$T/slice/app-test-1.scope/cgroup.events"
 out=$(SAVESTATE_LIBDIR="$PWD/lib" SAVESTATE_TRACE_MAX=3 SAVESTATE_TRACE_DIR="$T/home" ss trace < /dev/null); rc=$?
 report=$(find "$T/home" -maxdepth 1 -name "savestate-trace-*.txt" | head -1)
-ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.4\.0" "$report"' \
+ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.5\.0" "$report"' \
    "trace: records, stops after its time, writes the report"
 ok '[[ "$out" == *"Full report: $report"* && "$out" == *"WHAT IT POINTS TO"* ]]' "trace: shows the summary and where the report is"
 
@@ -166,6 +166,71 @@ ok '[ "$(cat "$F/loaded")" = true ] && [[ "$out" == *"✓ background service run
    "on: the KWin script is loaded again"
 out=$(sf status)
 ok '[[ "$out" != *"OFF"* ]]' "status: on again"
+
+# 7. private desktops: KWin's desktops, its settings, its shortcuts and the service, faked
+P="$T/priv"; mkdir -p "$P/bin"; : > "$P/calls"; : > "$P/kwinrc"; echo false > "$P/shown"
+cat > "$P/bin/busctl" <<'EOS'
+#!/bin/bash
+echo "busctl $*" >> "$FAKE/calls"
+case "$*" in
+  *"get-property org.kde.KWin /VirtualDesktopManager"*desktops)
+    echo '{"type":"a(uss)","data":[[0,"id-1","Desktop 1"],[1,"id-2","Desktop 2"],[2,"id-3","Work"]]}' ;;
+  *"get-property org.kde.KWin /VirtualDesktopManager"*current) echo '{"type":"s","data":"id-2"}' ;;
+  *reconfigure*) : ;;
+  *invokeShortcut*) [ -e "$FAKE/no-kwin" ] && exit 1; [[ "$*" == *Show ]] && echo true > "$FAKE/shown"
+    [[ "$*" == *Hide ]] && echo false > "$FAKE/shown"; : ;;
+  *isScriptLoaded*) echo "b true" ;;
+  *Overview*) printf '{"type":"s","data":["{\\"private\\": {\\"desktops\\": [], \\"shown\\": %s}}"]}\n' "$(cat "$FAKE/shown")" ;;
+  *) exit 1 ;;
+esac
+EOS
+cat > "$P/bin/kwriteconfig6" <<'EOS'
+#!/bin/bash
+echo "kwriteconfig6 $*" >> "$FAKE/calls"
+sed -i "/^$6=/d" "$FAKE/kwinrc"; [ "$7" = --delete ] || echo "$6=$7" >> "$FAKE/kwinrc"
+EOS
+cat > "$P/bin/kreadconfig6" <<'EOS'
+#!/bin/bash
+sed -n "s/^$6=//p" "$FAKE/kwinrc"
+EOS
+chmod +x "$P"/bin/*
+sp() { env HOME="$T/home" PATH="$P/bin:$PATH" FAKE="$P" SAVESTATE_LIBDIR="$PWD/lib" bash bin/savestate private "$@" 2>&1; }
+priv() { sed -n 's/^PrivateDesktops=//p' "$P/kwinrc"; }
+out=$(sp)
+ok '[[ "$out" == "No private desktops."* ]]' "private: none yet, and how to make one"
+out=$(sp on)
+ok '[ "$(priv)" = id-2 ] && [[ "$out" == "Desktop 2 is private now"* ]]' "private on: the desktop you're on, by its id"
+ok 'grep -q "expect-reply=no call org.kde.KWin /KWin org.kde.KWin reconfigure" "$P/calls"' "  and KWin reads its settings again"
+out=$(sp on work)
+ok '[ "$(priv)" = id-2,id-3 ] && [[ "$out" == "Work (desktop 3) is private now"* ]]' "private on NAME: by name, any case"
+out=$(sp on 2)
+ok '[ "$(priv)" = id-2,id-3 ] && [[ "$out" == *"private already"* ]]' "private on N: already private, nothing changes"
+out=$(sp)
+ok '[[ "$out" == *"Private: Desktop 2, Work (desktop 3)"*"hidden from screenshots"*"Normal: Desktop 1"* ]]' \
+   "private: lists them, and that they're hidden"
+out=$(sp show)
+ok 'grep -q "invokeShortcut s DesktopSaveStatePrivateShow" "$P/calls" && [[ "$out" == *"show in screenshots"* ]]' \
+   "private show: the KWin script's own shortcut"
+out=$(sp)
+ok '[[ "$out" == *"SHOW in screenshots and recordings right now"* ]]' "private: says when they show"
+sp hide > /dev/null
+ok 'grep -q "invokeShortcut s DesktopSaveStatePrivateHide" "$P/calls"' "private hide"
+out=$(sp off 2)
+ok '[ "$(priv)" = id-3 ] && [[ "$out" == "Desktop 2 is a normal desktop again." ]]' "private off N"
+out=$(sp off 1)
+ok '[ "$(priv)" = id-3 ] && [[ "$out" == *"isn'"'"'t private"* ]]' "private off: one that isn't"
+printf 'PrivateDesktops=id-gone,id-3\n' > "$P/kwinrc"; sp off work > /dev/null
+ok '[ -z "$(priv)" ] && ! grep -q "^PrivateDesktops" "$P/kwinrc"' "  a desktop that's gone is forgotten; none left: the setting goes"
+out=$(sp on 9); rc=$?
+ok '[ $rc = 1 ] && [[ "$out" == *"No desktop \"9\""*"1 = Desktop 1, 2 = Desktop 2, 3 = Work"* ]]' "a desktop that doesn't exist: says which there are"
+out=$(sp sideways); rc=$?
+ok '[ $rc = 1 ] && [[ "$out" == usage:* ]]' "anything else: usage"
+touch "$P/no-kwin"; out=$(sp show); rc=$?
+ok '[ $rc = 1 ] && [[ "$out" == *"Couldn'"'"'t reach the KWin script"* ]]' "show with KWin's script not answering: says so"
+rm -f "$P/no-kwin"; mkdir -p "$T/home/.config/desktop-savestate"; touch "$T/home/.config/desktop-savestate/off"
+out=$(sp on)
+ok '[[ "$out" == *"turned off, so private desktops aren'"'"'t kept private"* ]]' "while turned off: saved, and says it doesn't work until on"
+rm -f "$T/home/.config/desktop-savestate/off"
 
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

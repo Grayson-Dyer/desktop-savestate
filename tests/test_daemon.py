@@ -479,6 +479,9 @@ upd2("Desktop 1", [[501, False, "Desktop 2", "code", "a", "normal", False]])
 assert d.report["kwin_script"].startswith("OLD")
 upd2("Desktop 1", on("id1", W3)); assert d.report["kwin_script"].startswith("from before 1.3")
 d.SaveState().Update(json.dumps({"script": 3, "current": "Desktop 1", "desktops": DESKS, "windows": on("id1", W3)}))
+assert d.report["kwin_script"].startswith("from before 1.5")
+assert d.script_misses(d.report["kwin_script"]) == "private desktops aren't kept private"
+d.SaveState().Update(json.dumps({"script": 4, "current": "Desktop 1", "desktops": DESKS, "windows": on("id1", W3)}))
 assert d.report["kwin_script"] == "current"
 # the doctor report
 rep_ = json.loads(d.doctor_report())
@@ -789,6 +792,53 @@ for val, want in [("30", 30.0), ("30%", 30.0), (" 12.5 ", 12.5), ("150", 90.0), 
     os.environ["SAVESTATE_KEEP_FREE"] = val
     assert d._percent("SAVESTATE_KEEP_FREE", "25") == want, (val, d._percent("SAVESTATE_KEEP_FREE", "25"))
 os.environ.pop("SAVESTATE_KEEP_FREE")
+# 1.5: while a game is on screen the normal line counts unless SAVESTATE_GAME_KEEP_FREE says more
+def fresh_daemon(**env):
+    """The service's settings as it reads them at start, with these environment variables."""
+    keep = {k: os.environ.pop(k) for k in ("SAVESTATE_GAME_KEEP_FREE", "SAVESTATE_KEEP_FREE") if k in os.environ}
+    os.environ.update(env)
+    try:
+        m = types.ModuleType("m")
+        exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), m.__dict__)
+        return m
+    finally:
+        for k in env:
+            os.environ.pop(k, None)
+        os.environ.update(keep)
+for env, want in [({}, 25.0), ({"SAVESTATE_GAME_KEEP_FREE": ""}, 25.0), ({"SAVESTATE_GAME_KEEP_FREE": "50"}, 50.0),
+                  ({"SAVESTATE_GAME_KEEP_FREE": "10"}, 25.0), ({"SAVESTATE_KEEP_FREE": "30"}, 30.0)]:
+    m = fresh_daemon(**env)
+    assert m.GAME_KEEP_FREE == want, (env, m.GAME_KEEP_FREE)
+m.MEM_TOTAL = 32 << 30
+assert m.swap_text() == "frozen apps move to swap when free RAM drops below 9.6 GiB (30%)", m.swap_text()
+_mt = []; m.watch_memory = lambda delay=0.0: _mt.append(delay)
+m.note_game([(1, True, "D1", "game", "Game", True, "normal", True, [], "{g}")])
+assert m.memwatch["game"] and not m.game_line() and _mt == [], "a game on screen, same line: no extra look"
+m = fresh_daemon(SAVESTATE_GAME_KEEP_FREE="50"); m.MEM_TOTAL = 32 << 30
+assert m.swap_text().endswith("(25%, 50% while a fullscreen window is on screen)")
+_mt = []; m.watch_memory = lambda delay=0.0: _mt.append(delay)
+m.note_game([(1, True, "D1", "game", "Game", True, "normal", True, [], "{g}")])
+assert _mt == [0] and m.game_line(), "a higher line for games: looked at right away"
+# ...and a settings.conf copied from the old template (its 50) is switched to that, once
+os.makedirs(d.CONF_DIR, exist_ok=True)
+old_conf = ("SAVESTATE_FREEZE_DELAY=2\n" + d.OLD_GAME_NOTE + "SAVESTATE_KEEP_FREE=25\n" + d.OLD_GAME_LINE
+            + "\n\n# (frozen) Seconds\nSAVESTATE_RECLAIM_AFTER=120\n")
+_settings = os.path.join(d.CONF_DIR, "settings.conf")
+open(_settings, "w").write(old_conf)
+said = []; _l = d.log; d.log = lambda *a: said.append(" ".join(map(str, a)))
+os.environ["SAVESTATE_GAME_KEEP_FREE"] = "50"; d.GAME_KEEP_FREE = 50.0; d.KEEP_FREE = 25.0
+d.update_settings()
+new_conf = open(_settings).read()
+tmpl = open("share/settings.conf").read()
+block = tmpl[tmpl.index("# (low-ram) Percent"):tmpl.index("# (frozen)")]
+assert block.rstrip("\n") in new_conf and d.OLD_GAME_LINE not in new_conf.split("\n"), new_conf
+assert d.GAME_KEEP_FREE == 25.0 and len(said) == 1 and said[0].startswith("settings: games now keep the normal 25% free"), said
+said.clear(); d.update_settings(); assert not said and open(_settings).read() == new_conf, "once"
+open(_settings, "w").write(old_conf.replace("=50", "=60")); os.environ["SAVESTATE_GAME_KEEP_FREE"] = "60"
+d.GAME_KEEP_FREE = 60.0; d.update_settings()
+assert not said and d.GAME_KEEP_FREE == 60.0 and "=60" in open(_settings).read(), "your own value stays"
+os.remove(_settings); os.environ.pop("SAVESTATE_GAME_KEEP_FREE"); d.log = _l
+d.GAME_KEEP_FREE = 25.0
 
 # --- 1.3: per-app rules (rules.txt) --------------------------------------------------------
 logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
@@ -922,7 +972,7 @@ logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
 sent = []
 d.service[0] = types.SimpleNamespace(Changed=lambda news: sent.append(json.loads(news)))
 d.report.update(watch_launches=True, watch_logout=True, watch_shutdown=True, kwin_script="current")
-def upd4(wins): d.SaveState().Update(json.dumps({"current": "Desktop 1", "windows": wins, "script": 3}))
+def upd4(wins, **more): d.SaveState().Update(json.dumps(dict({"current": "Desktop 1", "windows": wins, "script": 4}, **more)))
 for n in list(d.frozen): d.unfreeze(n)
 d.trouble.clear(); d.trouble_timer["id"] = 0; trouble_timers.clear(); widget_timers.clear(); d.widget.update(timer=0, sent=None)
 def tell():
@@ -1011,6 +1061,22 @@ assert [p["text"] for p in d.problems()] == [
     "KWin is running an older copy of its part, so games going fullscreen aren't noticed",
     "Can't tell when you log out, so frozen apps might not get to save first"]
 d.report.update(kwin_script="current", watch_logout=True)
+# private desktops, as the KWin script reports them: in the details, and a warning while
+# you've let screenshots and recordings see them
+sent.clear()
+upd4(BIGW, private={"desktops": [["d3", "Desktop 3"]], "shown": False}); tell()
+o = json.loads(d.SaveState().Overview())
+assert o["private"] == {"desktops": ["Desktop 3"], "shown": False} and o["problems"] == [], o["private"]
+assert sent and sent[-1]["problem"] == ""
+upd4(BIGW, private={"desktops": [["d3", "Desktop 3"]], "shown": True}); tell()
+assert sent[-1]["problem"] == "warning"
+assert d.problems() == [{"level": "warning", "text": "Private desktops (Desktop 3) show in screenshots and recordings right now",
+                         "fix": "Hide them again: Meta+Shift+P, or savestate private hide", "action": "hide-private"}]
+assert json.loads(d.doctor_report())["private"] == {"desktops": ["Desktop 3"], "shown": True}
+upd4(BIGW, private={"desktops": [], "shown": True}); tell()
+assert sent[-1]["problem"] == "", "none private: nothing to warn about"
+upd4(BIGW, private="nonsense"); upd4(BIGW); tell()
+assert d.privacy == {"desktops": [], "shown": False}, "a report without it (or a broken one): none"
 # RAM runs low with no room in swap: that's shown too
 d.swap_room = lambda: (0, 0); d.note_swap_room()
 assert d.problems()[0]["text"] == "There's no swap, so frozen apps can't leave RAM"

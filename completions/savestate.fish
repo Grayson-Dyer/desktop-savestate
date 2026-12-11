@@ -1,6 +1,6 @@
 # fish completions for savestate (Desktop Save States)
 complete -c savestate -f
-set -l cmds status why layout pause resume thaw-all exclude rules rule settings log start off on doctor trace floorp-setup floorp-undo migrate version help
+set -l cmds status why layout pause resume thaw-all exclude rules rule settings log start off on doctor trace private floorp-setup floorp-undo migrate version help
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a status       -d "What's frozen and its memory use"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a why          -d "Why each app is or isn't frozen"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a layout       -d "Where windows go back after a restart"
@@ -16,6 +16,11 @@ complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a log         
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a start        -d "Start it in this session"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a doctor       -d "Check that everything works"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a trace        -d "Record what goes on while something drops"
+complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a private      -d "Desktops kept out of screenshots and recordings"
+complete -c savestate -n "__fish_seen_subcommand_from private; and not __fish_seen_subcommand_from on off show hide" -a on   -d "Make a desktop private (this one, or a number)"
+complete -c savestate -n "__fish_seen_subcommand_from private; and not __fish_seen_subcommand_from on off show hide" -a off  -d "Make a desktop normal again"
+complete -c savestate -n "__fish_seen_subcommand_from private; and not __fish_seen_subcommand_from on off show hide" -a show -d "Let recordings see private desktops for now"
+complete -c savestate -n "__fish_seen_subcommand_from private; and not __fish_seen_subcommand_from on off show hide" -a hide -d "Hide them again"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a off          -d "Turn it off completely (until 'savestate on')"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a on           -d "Turn it back on"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a floorp-setup -d "One Floorp copy per desktop"

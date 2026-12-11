@@ -191,11 +191,12 @@ and point at the app.
 
 No, that's what it avoids. When memory runs out, the kernel makes whatever program is
 asking for more wait while it frees some, and a game feels that as stutter. Desktop Save
-States frees memory early instead: as soon as free RAM drops below a quarter of it (half
-while a fullscreen window like a game is on screen), it moves frozen apps to swap in the
-background, at idle CPU priority, so the room is there before the game needs it. In
-testing, a game loading a level while memory ran short missed 35 to 41% of its frames
-when the kernel freed memory at the last moment, and 0 to 1% with frozen apps moved early.
+States frees memory early instead: as soon as free RAM drops below a quarter of it, it
+moves frozen apps to swap in the background, at idle CPU priority, so the room is there
+before the game needs it. In testing, a game loading a level while memory ran short missed
+35 to 41% of its frames when the kernel freed memory at the last moment, and 0 to 1% with
+frozen apps moved early. While there's room it moves nothing, so a game you're playing
+doesn't share memory bandwidth or CPU cache with that work.
 
 ### How much does Desktop Save States itself use?
 
@@ -215,6 +216,24 @@ any systemd Linux, but window tracking relies on KWin, so other desktops are not
 - For now: press **Meta+K** on its window (press again to undo; resets when the app closes).
 - Always: `savestate exclude` and add a word from its name.
 - Visible everywhere: right-click its title bar → Move to Desktop → All Desktops.
+
+### Can I keep a desktop out of my screen recordings and streams?
+
+Yes: go to that desktop and run `savestate private on` (or `savestate private on 3` for
+desktop 3). Its windows then stay out of screenshots and screen recordings: Spectacle,
+OBS's "Screen Capture (PipeWire)", Discord, browsers and video calls show what's behind
+them instead, menus and dialogs included. Every login starts with them hidden.
+
+To show something from it on purpose, press <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>
+(or run `savestate private show`); press it again (or `savestate private hide`) to hide
+them. A message on screen says which, and the panel widget warns while they show. For one
+window, use its own menu: More Actions → Hide from Screenshots and Screen Recordings.
+`savestate private` lists the private desktops, `savestate private off` makes one normal.
+
+It doesn't cover windows pinned to all desktops, notifications (Plasma shows those: turn
+on Do Not Disturb while you record), the previews Plasma and KWin draw themselves (task
+manager tooltips, the Overview), a capture where you pick that one window on purpose, or
+programs that read the screen without going through KWin.
 
 ### Something is stuck. What do I do?
 

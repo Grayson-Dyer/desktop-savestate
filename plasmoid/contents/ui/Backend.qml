@@ -190,6 +190,16 @@ Item {
         }, () => backend.trouble = "", reply => backend.trouble = "Couldn't start it: " + reply.error.message)
     }
 
+    // Private desktops: let screenshots and recordings see them for now, or hide them again
+    // (the KWin script's own shortcuts, as "savestate private show" / "hide" use them)
+    function privateShow(show) {
+        DBus.SessionBus.asyncCall({
+            service: "org.kde.kglobalaccel", path: "/component/kwin",
+            iface: "org.kde.kglobalaccel.Component", member: "invokeShortcut", signature: "(s)",
+            arguments: [show ? "DesktopSaveStatePrivateShow" : "DesktopSaveStatePrivateHide"]
+        }, () => backend.trouble = "", reply => backend.trouble = "Couldn't reach KWin's shortcuts: " + reply.error.message)
+    }
+
     function checkScript() {
         DBus.SessionBus.asyncCall({
             service: "org.kde.KWin", path: "/Scripting", iface: "org.kde.kwin.Scripting",

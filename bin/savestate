@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.4.0
+VERSION=1.5.0
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -34,6 +34,10 @@ when you come back.
   savestate off             turn it off completely: nothing of it runs, at all, until
                             'savestate on' (for testing without it)
   savestate on              turn it back on
+  savestate private         private desktops: their windows stay out of screenshots and
+                            screen recordings. savestate private on|off [DESKTOP] makes one
+                            private or normal; Meta+Shift+P (or savestate private show|hide)
+                            lets recordings see them for now
   savestate doctor          check that everything is set up and working
   savestate trace           record what the network, audio, PC and this service do while
                             something keeps going wrong (voices cut out, people drop), and
@@ -91,6 +95,8 @@ turn_off() {
   # login and through updates (System Settings > Window Management > KWin Scripts shows it
   # unticked); unloaded now, and KWin re-reads its settings, which keeps it unloaded
   kwriteconfig6 --file kwinrc --group Plugins --key desktop-savestateEnabled false 2>/dev/null
+  # (private desktops: first the script shows what it hid, as if it weren't installed)
+  private_show >/dev/null 2>&1
   kwin_scripting unloadScript s desktop-savestate >/dev/null 2>&1
   kwin_scripting start >/dev/null 2>&1
   # The service: stopped (it unfreezes everything as it stops) and masked, so nothing can
@@ -103,7 +109,16 @@ turn_off() {
     "# overrides the package's file of the same name. 'savestate on' removes it." > "$BUS_OVERRIDE"
   systemctl --user daemon-reload >/dev/null 2>&1
   echo "Desktop Save States is off:"
-  verify_off
+  verify_off || return 1
+  if [ -n "$(kreadconfig6 --file kwinrc --group Script-desktop-savestate --key PrivateDesktops 2>/dev/null)" ]; then
+    note "private desktops" "not private while it's off: their windows show in screenshots and recordings"
+  fi
+}
+
+# Private desktops: the KWin script shows everything it hid from screenshots and recordings
+private_show() {
+  busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component \
+    invokeShortcut s DesktopSaveStatePrivateShow
 }
 
 # What 'savestate off' promises, checked one by one; false if something isn't so
@@ -493,6 +508,9 @@ print(o.Layout(dbus_interface="local.savestate"))
     ;;
   trace)
     SAVESTATE_VERSION=$VERSION SAVESTATE_APP_SLICE=$APP_SLICE exec /usr/bin/python3 -I "$LIBDIR/savestate-trace"
+    ;;
+  private)
+    exec /usr/bin/python3 -I "$LIBDIR/savestate-private" "${@:2}"
     ;;
   floorp-setup)
     /usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup"

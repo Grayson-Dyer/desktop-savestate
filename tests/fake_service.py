@@ -8,7 +8,10 @@ call to LOG as a JSON line [method, args...].
   fake_service.py LOG systemd STATE
                                  instead a stand-in for the systemd user manager, whose
                                  desktop-savestate.service is in STATE ("masked" when it's
-                                 turned off), noting GetUnitFileState and StartUnit"""
+                                 turned off), noting GetUnitFileState and StartUnit
+  fake_service.py LOG kglobalaccel
+                                 instead a stand-in for KDE's global shortcuts, noting
+                                 invokeShortcut (KWin's component)"""
 import json
 import os
 import sys
@@ -66,6 +69,10 @@ class Fake(dbus.service.Object):
     def ToggleKeep(self, pid, label=""):
         note("ToggleKeep", int(pid), label)
 
+    @dbus.service.method(IFACE)
+    def Probe(self, *what):            # (tests' own KWin scripts report what they see here)
+        note("Probe", *what)
+
     @dbus.service.method(IFACE, out_signature="s")
     def Summary(self):
         note("Summary")
@@ -111,9 +118,18 @@ class FakeSystemd(dbus.service.Object):
         return dbus.ObjectPath("/org/freedesktop/systemd1/job/1")
 
 
+class FakeShortcuts(dbus.service.Object):
+    @dbus.service.method("org.kde.kglobalaccel.Component", in_signature="s")
+    def invokeShortcut(self, name):
+        note("invokeShortcut", name)
+
+
 DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus()
-if sys.argv[2:3] == ["systemd"]:
+if sys.argv[2:3] == ["kglobalaccel"]:
+    name = dbus.service.BusName("org.kde.kglobalaccel", bus, do_not_queue=True)
+    FakeShortcuts(bus, "/component/kwin")
+elif sys.argv[2:3] == ["systemd"]:
     name = dbus.service.BusName("org.freedesktop.systemd1", bus, do_not_queue=True)
     FakeSystemd(bus, sys.argv[3])
 else:

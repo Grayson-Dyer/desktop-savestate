@@ -7,8 +7,9 @@
 #     the Summary once; on the desktop, the details at start and when the service says
 #     something changed
 #   - its line to the service (Backend.qml), driven by tests/widget_service.qml: Summary,
-#     pausing at a click, the details, the buttons, the service's Changed message; and with
-#     no service, turned off (systemd says masked) or not running (a click starts it)
+#     pausing at a click, the details, the buttons, the service's Changed message, hiding
+#     private desktops (KWin's shortcut); and with no service, turned off (systemd says
+#     masked) or not running (a click starts it)
 #   - with WIDGET_SHOTS=1, pictures of it (tests/widget_render.qml) go into the output
 #     as base64 PNGs, light and dark, between "--- picture NAME" and "--- end" lines
 #   tests/plasma_widget.sh     (needs plasma-sdk's plasmoidviewer; skips without it)
@@ -81,6 +82,8 @@ kill "$SI" 2>/dev/null; wait "$SI" 2>/dev/null
 # 5. Its line to the service, step by step
 if [ -x "$QML" ]; then
   CHANGE_AFTER=4 stand_in
+  python3 tests/fake_service.py "$T/calls" kglobalaccel & SK=$!
+  for _ in $(seq 50); do [ "$(grep -c ready "$T/calls")" = 2 ] && break; sleep 0.1; done
   timeout 30 "$QML" tests/widget_service.qml > "$T/drive.log" 2>&1; rc=$?
   steps() { grep -o "STEP .*" "$T/drive.log"; }
   ok '[ $rc = 0 ] && steps | grep -qx "STEP done"' "driving it: every step done"
@@ -92,7 +95,9 @@ if [ -x "$QML" ]; then
      "  its buttons: keep running, keep in RAM, with the right app"
   ok 'steps | grep -qx "STEP changed problem=warning" && [ "$(times Overview)" -ge 2 ]' \
      "  the service's Changed message updates the icon, and the details are asked for again"
-  kill "$SI" 2>/dev/null; wait "$SI" 2>/dev/null
+  ok 'grep -qx "\[\"invokeShortcut\", \"DesktopSaveStatePrivateHide\"\]" "$T/calls"' \
+     "  its Hide button for private desktops: KWin's shortcut for it"
+  kill "$SI" "$SK" 2>/dev/null; wait "$SI" "$SK" 2>/dev/null
   for state in masked enabled; do
     stand_in systemd "$state"
     timeout 30 "$QML" tests/widget_service.qml -- alone > "$T/drive-$state.log" 2>&1
