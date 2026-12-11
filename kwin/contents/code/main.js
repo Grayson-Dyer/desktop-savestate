@@ -15,6 +15,14 @@ const SVC = "local.savestate";
 const OBJ = "/local/savestate";
 const IFACE = "local.savestate";
 
+// Private desktops (see "Private desktops" below)
+let privateIds = {};         // desktop id -> true
+let anyPrivate = false;
+let privateShown = false;    // screenshots and recordings may see private desktops now
+const hiddenByUs = {};       // window id -> true: windows this script hid
+const shownByYou = {};       // window id -> true: shown by you while on a private desktop
+let changingCapture = false; // (this script changing a window's setting, not you)
+
 const KINDS = [
     ["normalWindow", "normal"], ["dialog", "dialog"], ["utility", "utility"],
     ["splash", "splash"], ["dropdownMenu", "menu"], ["popupMenu", "menu"],
@@ -162,13 +170,7 @@ function watch(w) {
 // menu > More Actions > Hide from Screenshots and Screen Recordings) stays hidden, and
 // one you show that way stays shown while it's on a private desktop. A window pinned to
 // all desktops isn't any one desktop's, so it's left as it is.
-// Nothing runs for this while no desktop is private.
-let privateIds = {};         // desktop id -> true
-let anyPrivate = false;
-let privateShown = false;    // screenshots and recordings may see private desktops now
-const hiddenByUs = {};       // window id -> true: windows this script hid
-const shownByYou = {};       // window id -> true: shown by you while on a private desktop
-let changingCapture = false; // (this script changing a window's setting, not you)
+// Nothing runs for this while no desktop is private. (Its state is at the top.)
 
 function readPrivate() {
     const ids = {};
