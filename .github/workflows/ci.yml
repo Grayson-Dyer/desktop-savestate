@@ -94,6 +94,11 @@ jobs:
           chown -R builder .
           su builder -c "makepkg --nodeps --noconfirm"
 
+      - name: Package tests again with it installed (as when updating with makepkg -si)
+        run: |
+          pacman -U --noconfirm --nodeps --nodeps ./*.pkg.tar.zst
+          su builder -c "python3 tests/test_daemon.py > /dev/null && python3 tests/test_trace.py > /dev/null"
+
       - name: Check .SRCINFO is up to date
         run: |
           su builder -c "makepkg --printsrcinfo" > /tmp/SRCINFO

@@ -56,6 +56,9 @@ repo.GLib = types.SimpleNamespace(
     PRIORITY_DEFAULT=0, child_watch_add=lambda prio, pid, f, *a: child_watches.append((pid, f, a)) or len(child_watches))
 for n,m in {"dbus":dbus,"dbus.lowlevel":dbus.lowlevel,"dbus.service":dbus.service,"dbus.mainloop":dbus.mainloop,"dbus.mainloop.glib":glibmod,"gi":gi,"gi.repository":repo}.items():
     sys.modules[n]=m
+# (nothing from the machine it runs on: not your shell's SAVESTATE_ settings, not your home)
+for _k in [k for k in os.environ if k.startswith("SAVESTATE_")]:
+    del os.environ[_k]
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
 d = types.ModuleType("d"); exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), d.__dict__)
 UID = os.getuid()
@@ -1028,13 +1031,18 @@ sent.clear(); d.SaveState().KeepRunning("app-mid-2.scope", True); tell()
 assert sent and sent[-1]["frozen"] == 4 and sent[-1]["rev"] > 0
 rev = sent[-1]["rev"]; d.SaveState().KeepRunning("app-mid-2.scope", False); tell()
 assert sent[-1]["frozen"] == 5 and sent[-1]["rev"] > rev
-# keep in RAM from the widget: the same rule savestate rule writes
+# keep in RAM from the widget: the same rule savestate rule writes (a new rules.txt starts
+# as a copy of the template: this checkout's, not one that's installed)
+def rule_lines():
+    return [ln.strip() for ln in _real_open(d.RULES_FILE) if ln.split("#", 1)[0].strip()]
 d.CLI = os.path.abspath("bin/savestate"); os.remove(d.RULES_FILE); sent.clear()
+os.environ["SAVESTATE_DATA_DIR"] = os.path.abspath("share")
 d.SaveState().KeepInRam("Huge", True); finish_children(); tell()
-assert _real_open(d.RULES_FILE).read() == "huge keep-in-ram\n" and d.app_rules("app-huge-1.scope") == {"keep-in-ram": True}
+assert rule_lines() == ["huge keep-in-ram"] and d.app_rules("app-huge-1.scope") == {"keep-in-ram": True}, rule_lines()
 assert sent and json.loads(d.SaveState().Overview())["apps"][0]["keep_in_ram"]
 d.SaveState().KeepInRam("huge", False); finish_children()
-assert _real_open(d.RULES_FILE).read() == "" and d.app_rules("app-huge-1.scope") == {}
+assert rule_lines() == [] and d.app_rules("app-huge-1.scope") == {}, rule_lines()
+os.environ.pop("SAVESTATE_DATA_DIR")
 d.SaveState().KeepInRam("../x; rm -rf ~", True); assert not child_watches, "only app ids"
 # problems: shown until fixed, or until a while after they last happened
 sent.clear()
