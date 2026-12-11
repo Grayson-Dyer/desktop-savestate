@@ -66,12 +66,20 @@ Item {
         anchors.margins: Kirigami.Units.smallSpacing
         spacing: Kirigami.Units.smallSpacing * 2
 
-        Kirigami.Icon {
+        Item {
             Layout.alignment: Qt.AlignTop
             Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
             Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
-            source: row.app.icon || "application-x-executable"
-            fallback: "application-x-executable"
+            Kirigami.Icon {
+                id: appIcon
+                anchors.fill: parent
+                source: row.app.icon || ""
+            }
+            Kirigami.Icon {      // (an app without an icon of its own)
+                anchors.fill: parent
+                visible: !appIcon.valid
+                source: "application-x-executable"
+            }
         }
 
         ColumnLayout {
@@ -85,12 +93,6 @@ Item {
                     text: row.app.name || row.app.id || ""
                     elide: Text.ElideRight
                     font.weight: Font.DemiBold
-                }
-                Kirigami.Icon {      // its memory stays in RAM (its keep-in-ram rule)
-                    visible: !!row.app.keep_in_ram
-                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                    source: "object-locked"
                 }
                 PlasmaComponents.Label {
                     visible: row.total > 0
@@ -112,6 +114,7 @@ Item {
                 PlasmaComponents.Label {
                     Layout.fillWidth: true
                     text: row.stateText + (row.app.desktop ? "  ·  " + row.app.desktop : "")
+                          + (row.app.keep_in_ram ? "  ·  kept in RAM" : "")
                     font: Kirigami.Theme.smallFont
                     elide: Text.ElideRight
                     opacity: 0.85

@@ -77,7 +77,11 @@ Item {
     onLookingChanged: if (backend.looking) backend.lookNow()
     Component.onCompleted: Qt.callLater(backend.serviceChanged)
 
+    property var handled: null        // (whether it was on the bus when last looked at)
     function serviceChanged() {
+        if (backend.handled === backend.running)
+            return
+        backend.handled = backend.running
         if (backend.running) {
             backend.unitState = ""
             backend.trouble = ""

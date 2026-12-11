@@ -54,6 +54,14 @@ post_upgrade() {
   done
   _kwin
   echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."
+  if [ "$(vercmp "$2" 1.4.0)" -lt 0 ]; then
+    cat <<'MSG'
+==> New in 1.4: the panel widget is an ice cube. Click it to pause or start freezing
+==>   again; hover over it for the details (memory, swap, every app, anything wrong).
+==>   It shows once Plasma restarts: log out and back in, or run
+==>   systemctl --user restart plasma-plasmashell
+MSG
+  fi
   if [ "$(vercmp "$2" 1.3.2)" -lt 0 ]; then
     echo "==> New: 'savestate off' turns Desktop Save States off completely (for testing"
     echo "==>   without it) until 'savestate on'."

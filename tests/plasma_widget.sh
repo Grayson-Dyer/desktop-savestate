@@ -33,7 +33,7 @@ printf '#!/bin/sh\necho "$*" >> "%s/programs"\nexec /usr/bin/busctl "$@"\n' "$T"
 chmod +x "$T/bin/busctl"; export PATH="$T/bin:$PATH"; : > "$T/programs"
 kpackagetool6 --type Plasma/Applet --install plasmoid >/dev/null 2>&1 || {
   echo "  FAIL  the widget doesn't install as a Plasma package"; exit 1; }
-ok '! grep -rqE "P5Support|plasma5support|executable" plasmoid/contents/ui' "its QML starts no programs (no executable engine)"
+ok '! grep -rqE "P5Support|plasma5support|engine: *\"executable\"" plasmoid/contents/ui' "its QML starts no programs (no executable engine)"
 
 view() {   # view LOG [plasmoidviewer options]: run it for 12 s (no screen; on the desktop by default)
   local log=$1; shift

@@ -226,7 +226,7 @@ Item {
                         text: (view.ramFrozen > 0 ? "Everything else " : "In use ")
                               + Format.size(view.ramUsed - view.ramFrozen)
                     }
-                    Legend { text: Format.size(view.info.free || 0) + " free of " + Format.size(view.ramTotal) }
+                    Legend { text: Format.size(view.info.free || 0) + " free" }
                 }
                 RowLayout {
                     Layout.fillWidth: true

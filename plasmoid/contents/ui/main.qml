@@ -24,14 +24,16 @@ PlasmoidItem {
     Backend {
         id: service
         looking: root.tipShown || (root.inPanel ? root.expanded : root.fullShown)
-        quick: root.tipShown || root.expanded
+        quick: root.tipShown || (root.inPanel && root.expanded)
     }
 
     // Plasma's own tooltip can't hold buttons: ours is in the icon (see compactRepresentation)
     toolTipMainText: ""
     toolTipSubText: ""
-    switchWidth: Kirigami.Units.gridUnit * 14
-    switchHeight: Kirigami.Units.gridUnit * 12
+    // In a panel always the icon (the details open on hover); on the desktop the details
+    // once there's room for them (Plasma counts that as expanded, for good)
+    switchWidth: inPanel ? 0 : Kirigami.Units.gridUnit * 14
+    switchHeight: inPanel ? 0 : Kirigami.Units.gridUnit * 12
 
     Plasmoid.contextualActions: [
         PlasmaCore.Action {
@@ -95,8 +97,9 @@ PlasmoidItem {
                 implicitHeight: details.implicitHeight + Kirigami.Units.largeSpacing * 2
                 Kirigami.Theme.colorSet: Kirigami.Theme.Window
                 Kirigami.Theme.inherit: false
-                // On screen: in the tooltip window, while that's showing and still ours
+                // On screen: in the tooltip's own window, while that's showing and still ours
                 readonly property bool shown: Window.window !== null && Window.window.visible
+                                              && Window.window !== compact.Window.window
                 onShownChanged: root.tipShown = shown
 
                 DetailsView {
