@@ -5,10 +5,12 @@
 // and other helper windows) is showing on the desktop you're on.
 // After you log in, the service also says which desktop each reopened window
 // was on, and this script puts it back there.
+// It also keeps private desktops' windows out of screenshots and screen recordings
+// (see "Private desktops" below); that part doesn't need the service.
 
 // What the service can expect from this script: 2 = window ids (1.1), 3 = reports
-// windows going fullscreen (1.3)
-const SCRIPT_LEVEL = 3;
+// windows going fullscreen (1.3), 4 = private desktops (1.5)
+const SCRIPT_LEVEL = 4;
 const SVC = "local.savestate";
 const OBJ = "/local/savestate";
 const IFACE = "local.savestate";
@@ -66,7 +68,12 @@ function sync() {
     const desks = [];
     const all = workspace.desktops || [];
     for (let i = 0; i < all.length; i++) desks.push([String(all[i].id), String(all[i].name)]);
-    const payload = { script: SCRIPT_LEVEL, current: cur ? cur.name : "", desktops: desks, windows: out };
+    const priv = [];
+    for (let i = 0; i < all.length; i++) {
+        if (privateIds[all[i].id]) priv.push([String(all[i].id), String(all[i].name)]);
+    }
+    const payload = { script: SCRIPT_LEVEL, current: cur ? cur.name : "", desktops: desks, windows: out,
+                      "private": { desktops: priv, shown: privateShown } };
     callDBus(SVC, OBJ, IFACE, "Update", JSON.stringify(payload));
 }
 
@@ -142,6 +149,117 @@ function watch(w) {
     w.desktopsChanged.connect(requestSync);
     // A window going fullscreen (usually a game) is the service's cue to make room in RAM
     if (w.fullScreenChanged) w.fullScreenChanged.connect(requestSync);
+    watchPrivacy(w);
+}
+
+// ---- Private desktops ------------------------------------------------------------
+// Windows on a private desktop stay out of screenshots and screen recordings: KWin
+// leaves windows marked "exclude from capture" out of everything captured through it
+// (Spectacle, and the screen sharing of OBS, Discord, browsers...), and their menus and
+// dialogs with them. Which desktops are private is in KWin's settings for this script
+// ("savestate private on" puts it there), read again whenever KWin's settings change.
+// Only windows this script hid are ever shown again by it: one you hid yourself (window
+// menu > More Actions > Hide from Screenshots and Screen Recordings) stays hidden, and
+// one you show that way stays shown while it's on a private desktop. A window pinned to
+// all desktops isn't any one desktop's, so it's left as it is.
+// Nothing runs for this while no desktop is private.
+let privateIds = {};         // desktop id -> true
+let anyPrivate = false;
+let privateShown = false;    // screenshots and recordings may see private desktops now
+const hiddenByUs = {};       // window id -> true: windows this script hid
+const shownByYou = {};       // window id -> true: shown by you while on a private desktop
+let changingCapture = false; // (this script changing a window's setting, not you)
+
+function readPrivate() {
+    const ids = {};
+    const conf = typeof readConfig === "function" ? readConfig("PrivateDesktops", "") : "";
+    String(conf || "").split(",").forEach(function (id) {
+        id = id.trim();
+        if (id) ids[id] = true;
+    });
+    return ids;
+}
+
+function managedForPrivacy(w) {   // top-level app windows (KWin passes it on to the rest)
+    return !!w && !w.deleted && !w.transient && (w.normalWindow || w.dialog || w.utility);
+}
+
+function onPrivateDesktop(w) {
+    if (w.onAllDesktops) return false;
+    const ds = w.desktops || [];
+    for (let i = 0; i < ds.length; i++) if (ds[i] && privateIds[ds[i].id]) return true;
+    return false;
+}
+
+function setCapture(w, hide) {
+    changingCapture = true;
+    try {
+        w.excludeFromCapture = hide;
+    } finally {
+        changingCapture = false;
+    }
+}
+
+function updatePrivacy(w, adopt) {
+    if (!managedForPrivacy(w)) return;
+    const id = winId(w);
+    if (!anyPrivate && !hiddenByUs[id] && !shownByYou[id]) return;
+    const onPrivate = onPrivateDesktop(w);
+    if (!onPrivate) delete shownByYou[id];
+    if (onPrivate && !privateShown && !shownByYou[id]) {
+        if (!w.excludeFromCapture) {
+            setCapture(w, true);
+            hiddenByUs[id] = true;
+        } else if (adopt) {
+            hiddenByUs[id] = true;     // (hidden by this script before it was reloaded)
+        }
+    } else if (hiddenByUs[id]) {
+        setCapture(w, false);
+        delete hiddenByUs[id];
+    }
+}
+
+function captureChanged(w) {       // you (or a window rule) changed it
+    if (changingCapture) return;
+    const id = winId(w);
+    delete hiddenByUs[id];
+    if (!w.excludeFromCapture && onPrivateDesktop(w)) {
+        shownByYou[id] = true;
+    } else {
+        delete shownByYou[id];
+    }
+}
+
+function watchPrivacy(w) {
+    if (!managedForPrivacy(w)) return;
+    w.desktopsChanged.connect(function () { updatePrivacy(w); });
+    if (w.excludeFromCaptureChanged) w.excludeFromCaptureChanged.connect(function () { captureChanged(w); });
+}
+
+function updateAllPrivacy(adopt) {
+    const wins = workspace.windowList();
+    for (let i = 0; i < wins.length; i++) updatePrivacy(wins[i], adopt);
+}
+
+function loadPrivate() {
+    const ids = readPrivate();
+    const before = Object.keys(privateIds).sort().join(",");
+    privateIds = ids;
+    anyPrivate = Object.keys(ids).length > 0;
+    return before !== Object.keys(ids).sort().join(",");
+}
+
+function showPrivate(show) {
+    if (privateShown !== show) {
+        privateShown = show;
+        updateAllPrivacy(false);
+        requestSync();                 // (the service's panel widget shows it)
+    }
+    const text = !anyPrivate ? "No private desktops yet: make one with savestate private on"
+        : show ? "Private desktops show in screenshots and recordings"
+        : "Private desktops are hidden from screenshots and recordings";
+    callDBus("org.kde.plasmashell", "/org/kde/osdService", "org.kde.osdService", "showText",
+             show && anyPrivate ? "view-visible" : "view-private", text);
 }
 
 // Meta+K: keep the app you're looking at running when you leave its desktop
@@ -154,9 +272,33 @@ registerShortcut("DesktopSaveStateKeep", "Desktop Save States: keep this app run
     }
 });
 
+// Meta+Shift+P: let screenshots and recordings see private desktops for now, or hide
+// them again (also "savestate private show" / "hide", which use the other two)
+registerShortcut("DesktopSaveStatePrivate",
+                 "Desktop Save States: show or hide private desktops in screenshots and recordings",
+                 "Meta+Shift+P", function () { showPrivate(!privateShown); });
+registerShortcut("DesktopSaveStatePrivateShow",
+                 "Desktop Save States: show private desktops in screenshots and recordings",
+                 "", function () { showPrivate(true); });
+registerShortcut("DesktopSaveStatePrivateHide",
+                 "Desktop Save States: hide private desktops from screenshots and recordings",
+                 "", function () { showPrivate(false); });
+
+loadPrivate();
+if (typeof options !== "undefined" && options && options.configChanged) {
+    options.configChanged.connect(function () {
+        if (loadPrivate()) {
+            updateAllPrivacy(false);
+            requestSync();
+        }
+    });
+}
+
 workspace.windowList().forEach(watch);
+updateAllPrivacy(true);
 workspace.windowAdded.connect(function (w) {
     watch(w);
+    updatePrivacy(w);
     if (restoring && w && w.normalWindow) {
         askPlace(w, false);
         // Apps often set their real title a moment after opening; that helps
@@ -169,7 +311,10 @@ workspace.windowRemoved.connect(function (w) {
     let main = true;
     try {
         main = isMain(w);
-        delete asked[winId(w)];
+        const id = winId(w);
+        delete asked[id];
+        delete hiddenByUs[id];
+        delete shownByYou[id];
     } catch (e) {
         main = true;
     }

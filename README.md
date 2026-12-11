@@ -42,18 +42,23 @@ using, and it never kills or restarts anything.
 - **Instant pause and resume:** uses the Linux kernel's cgroup freezer. Nothing is saved or
   copied, so switching is instant both ways.
 - **Frees resources:** paused apps use zero CPU. Their memory stays in RAM while there's
-  room (so coming back is instant) and moves to compressed swap once RAM runs low, early and
-  using only CPU time nothing else wants. While a game is fullscreen it keeps more room free,
-  so the game never waits for memory.
+  room (so coming back is instant) and moves to compressed swap once RAM runs low, early
+  enough that a game never waits for memory, using only CPU time nothing else wants.
 - **Smart about what to pause:** never touches apps with a window on your current desktop,
   pinned windows, background services, or any part of the desktop itself.
 - **Meta+K:** keep the app you're looking at running on other desktops, for calls,
   downloads, servers and online games.
+- **Private desktops:** `savestate private on` keeps a desktop's windows out of
+  screenshots and screen recordings (Spectacle, OBS, Discord and browser screen sharing).
+  <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> lets recordings see them for a moment, and
+  hides them again.
 - **Never-freeze list:** Discord, Steam, Spotify, OBS and your terminal stay live by default.
 - **Rules for single apps:** keep one in RAM so it's always instant, swap another first, or
   let a chat app keep running a few minutes after you leave its desktop.
-- **Panel widget:** what's paused, how much memory it holds, and one-click "keep running" /
-  "keep in RAM", at no cost while it's closed.
+- **Panel widget:** an ice cube you click to pause freezing (it melts into a drop) or start
+  it again. Hover over it for RAM and swap at a glance, every app on other desktops and
+  what it's doing, anything that's wrong, and one-click "keep running" / "keep in RAM".
+  It costs nothing while you don't look at it: no polling, no programs started.
 - **One browser per desktop:** `savestate floorp-setup` gives each desktop its own Floorp,
   so each one pauses on its own.
 - **Handles single-copy apps:** launching an app whose running copy is paused elsewhere
@@ -131,7 +136,7 @@ optional.
 | `savestate` | Show what's paused and how much memory it uses |
 | `savestate why` | Explain why each app is or isn't paused |
 | `savestate layout` | Which desktop each window goes back to after a restart |
-| `savestate pause` / `resume` | Turn pausing off for a while / back on |
+| `savestate pause` / `resume` | Turn pausing off for a while / back on (or click the widget) |
 | `savestate thaw-all` | Emergency: unfreeze everything now |
 | `savestate exclude` | Edit the never-freeze list |
 | `savestate rules` | Rules for single apps (keep in RAM, swap first, freeze later) |
@@ -141,8 +146,10 @@ optional.
 | `savestate doctor` | Check that everything is set up and working |
 | `savestate off` / `on` | Turn it off completely (nothing of it runs, through restarts and updates), and back on |
 | `savestate trace` | Record what happens while something keeps going wrong (voices cutting out, people dropping), then report on each time |
+| `savestate private on` / `off` | Keep the desktop you're on (or one by number) out of screenshots and screen recordings, or not |
 | `savestate floorp-setup` / `floorp-undo` | One Floorp per desktop / back to one |
 | <kbd>Meta</kbd>+<kbd>K</kbd> | Keep the focused app running on other desktops (toggle) |
+| <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Let screenshots and recordings see private desktops for now, or hide them again |
 
 Full manual: `man savestate`.
 

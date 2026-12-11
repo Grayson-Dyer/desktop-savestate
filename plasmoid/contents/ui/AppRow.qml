@@ -66,20 +66,12 @@ Item {
         anchors.margins: Kirigami.Units.smallSpacing
         spacing: Kirigami.Units.smallSpacing * 2
 
-        Item {
+        Kirigami.Icon {
             Layout.alignment: Qt.AlignTop
             Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
             Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
-            Kirigami.Icon {
-                id: appIcon
-                anchors.fill: parent
-                source: row.app.icon || ""
-            }
-            Kirigami.Icon {      // (an app without an icon of its own)
-                anchors.fill: parent
-                visible: !appIcon.valid
-                source: "application-x-executable"
-            }
+            source: row.app.icon || "application-x-executable"
+            fallback: "application-x-executable"
         }
 
         ColumnLayout {

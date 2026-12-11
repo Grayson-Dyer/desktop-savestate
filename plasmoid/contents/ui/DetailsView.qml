@@ -22,8 +22,10 @@ Item {
     signal start()
     signal keepRunning(string scope, bool on)
     signal keepInRam(string app, bool on)
+    signal privateShow(bool show)
 
     readonly property var info: overview || ({})
+    readonly property var privateDesktops: info.private ? info.private.desktops || [] : []
     readonly property var apps: info.apps || []
     readonly property bool working: mode === "on" || mode === "paused"
     readonly property int shownApps: 8
@@ -141,6 +143,32 @@ Item {
             color: Kirigami.Theme.neutralTextColor
         }
 
+        // Private desktops (while they're hidden; shown, they're a warning below)
+        RowLayout {
+            Layout.fillWidth: true
+            visible: view.working && view.privateDesktops.length > 0 && !view.info.private.shown
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.Icon {
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                source: "view-private"
+            }
+            PlasmaComponents.Label {
+                Layout.fillWidth: true
+                text: "Private: " + view.privateDesktops.join(", ") + ", hidden from screenshots and recordings"
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                opacity: 0.85
+            }
+            PlasmaComponents.ToolButton {
+                text: "Show"
+                icon.name: "view-visible"
+                font: Kirigami.Theme.smallFont
+                Accessible.name: "Let screenshots and recordings see private desktops for now"
+                onClicked: view.privateShow(true)
+            }
+        }
+
         // --- what's wrong --------------------------------------------------------------
         Repeater {
             model: view.problems
@@ -181,6 +209,13 @@ Item {
                             font: Kirigami.Theme.smallFont
                             opacity: 0.8
                         }
+                    }
+                    PlasmaComponents.Button {
+                        Layout.alignment: Qt.AlignVCenter
+                        visible: banner.modelData.action === "hide-private"
+                        text: "Hide them"
+                        icon.name: "view-private"
+                        onClicked: view.privateShow(false)
                     }
                 }
             }

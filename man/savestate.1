@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-07" "desktop\-savestate 1.3.3" "User Commands"
+.TH SAVESTATE 1 "2026-12-11" "desktop\-savestate 1.5.0" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -76,10 +76,11 @@ Show which desktop each open window will go back to after a restart (see
 .TP
 .B savestate pause
 Unfreeze everything and stop freezing until \fBsavestate resume\fR. Useful for a gaming
-or hosting session. Survives logout.
+or hosting session. Survives logout. Clicking the panel widget does the same.
 .TP
 .B savestate resume
-Turn freezing back on. Takes effect the next time you switch desktops.
+Turn freezing back on: apps whose windows are all on other desktops freeze again right
+away.
 .TP
 .B savestate thaw\-all
 Emergency button: unfreeze every app immediately, even if the service is not running.
@@ -99,7 +100,7 @@ Edit the rules for single apps (see \fBAPP RULES\fR). They apply as soon as you 
 Add or remove one setting for one app in the rules file without opening an editor, e.g.
 \fBsavestate rule add code keep\-in\-ram\fR. Adding replaces a setting of the same kind
 for that app; removing needs only the kind (\fBswap\-after\fR, not \fBswap\-after=10m\fR).
-The panel widget uses this.
+The panel widget's \(lqKeep in RAM\(rq button uses this.
 .TP
 .B savestate settings
 Edit the settings (see \fBSETTINGS\fR); the service restarts when you save.
@@ -144,6 +145,22 @@ and what it points to, including whether Desktop Save States was busy around the
 problems more often than chance. It only watches (and keeps its own terminal from being
 frozen while it records). Record once normally and once after \fBsavestate off\fR to
 compare.
+.TP
+.B savestate private
+.TQ
+.BI "savestate private on" " \fR[\fPDESKTOP\fR]\fP"
+.TQ
+.BI "savestate private off" " \fR[\fPDESKTOP\fR]\fP"
+.TQ
+.B savestate private show
+.TQ
+.B savestate private hide
+Private desktops: their windows stay out of screenshots and screen recordings (see
+\fBPRIVATE DESKTOPS\fR). With nothing after it, says which desktops are private and
+whether they're hidden right now. \fBon\fR and \fBoff\fR make a desktop private or
+normal: the one you're on, or a desktop by its number or name. \fBshow\fR lets
+screenshots and recordings see private desktops for now, and \fBhide\fR hides them again,
+like \fBMeta+Shift+P\fR.
 .TP
 .B savestate floorp\-setup
 Give each virtual desktop its own copy of Floorp. See \fBFLOORP\fR.
@@ -198,14 +215,33 @@ Unknown settings are named in \fBsavestate log\fR. Apps on the never\-freeze lis
 never frozen, whatever their rules say.
 .SH PANEL WIDGET
 Right\-click your panel, choose \fBAdd Widgets\fR, and search for \fBDesktop Save States\fR.
-It lists the frozen apps, biggest first, with their desktop, how long they've been frozen,
-and their memory in RAM and in swap, plus how much RAM is free. Per app, one button keeps
-it running until it closes (like Meta+K) and one keeps it in RAM (a \fBkeep\-in\-ram\fR
-rule). The switch at the top turns freezing off and on (\fBsavestate pause\fR and
-\fBresume\fR); middle\-clicking the icon does the same. It costs nothing while closed: the
-service is asked when Plasma starts, when you hover over the icon, and every 2 seconds
-while it's open (every 10 on the desktop). If it isn't listed yet, log out and back in
-once.
+It's an ice cube while apps on other desktops freeze, and a drop of water while freezing
+is paused. Click it to pause (everything unfreezes at once) or to start freezing again,
+like \fBsavestate pause\fR and \fBresume\fR. It's grey while Desktop Save States is turned
+off (\fBsavestate off\fR) or not running; when it's just not running, a click starts it.
+A badge in its corner means something is wrong.
+.PP
+Hover over it for its details, which you can move into and use:
+.IP \(bu 2
+whether it's freezing, and anything that's wrong, with what to do about it;
+.IP \(bu 2
+RAM and swap as bars with percentages, how much of each frozen apps hold, and the line
+past which frozen apps move to swap;
+.IP \(bu 2
+every app whose windows are all on other desktops: frozen for how long, moving to swap or
+in swap (and how much of it), or why it isn't frozen (kept running, on the never\-freeze
+list, freezing paused, about to freeze). Point at an app for its buttons: keep it running
+until it closes (like Meta+K) and keep it in RAM (a \fBkeep\-in\-ram\fR rule).
+.PP
+Middle\-click the icon, or choose \fBShow details\fR from its menu, to keep the details
+open. On the desktop instead of a panel they're shown all the time.
+.PP
+It costs nothing while you don't look at it: it starts no programs and asks nothing. The
+service sends it a short message when what the icon shows changes; the details are asked
+for when they open, then every 2 seconds while they're open (every 15 on the desktop).
+After an update it changes once Plasma restarts (log out and back in, or
+\fBsystemctl \-\-user restart plasma\-plasmashell\fR). If it isn't listed yet, log out and
+back in once.
 .SH KEYBOARD SHORTCUT
 .TP
 .B Meta+K
@@ -214,6 +250,39 @@ Toggle \(lqkeep running\(rq for the app whose window is focused. A notification 
 desktops. It resets when you close the app, so the next launch is back to normal.
 Change the key in System Settings \(-> Shortcuts \(-> KWin \(->
 \(lqDesktop Save States: keep this app running\(rq.
+.TP
+.B Meta+Shift+P
+Let screenshots and screen recordings see private desktops for now, or hide them again
+(see \fBPRIVATE DESKTOPS\fR). A message on screen says which. Change the key in System
+Settings \(-> Shortcuts \(-> KWin \(-> \(lqDesktop Save States: show or hide private
+desktops in screenshots and recordings\(rq; the two entries next to it, without a key,
+only show or only hide (\fBsavestate private show\fR and \fBhide\fR use them).
+.SH PRIVATE DESKTOPS
+A private desktop's windows stay out of screenshots and screen recordings: anything
+captured through KWin leaves them out, which is Spectacle and the screen sharing of OBS
+(\(lqScreen Capture (PipeWire)\(rq), Discord, browsers and video calls. Recording your
+whole screen while you're on a private desktop shows what's behind its windows instead.
+Their menus, popups and dialogs are left out with them. It's KWin's own \(lqHide from
+Screenshots and Screen Recordings\(rq (in a window's menu, under More Actions), set for
+every window on the desktop as it gets there, and taken off again when it leaves.
+.PP
+Make the desktop you're on private with \fBsavestate private on\fR, or another with its
+number or name (\fBsavestate private on 3\fR). Each login starts with them hidden.
+\fBMeta+Shift+P\fR (or \fBsavestate private show\fR) lets recordings see them for now,
+say to show something on purpose, and again (or \fBsavestate private hide\fR) hides them;
+the panel widget says when they show and has a button to hide them. One window at a time:
+its own menu entry. A window you show that way stays shown while it's on a private
+desktop, and one you hide yourself stays hidden wherever it goes. A window rule for an
+app (System Settings \(-> Window Management \(-> Window Rules, \(lqHide from screenshots and
+screen recordings\(rq) wins over all of this.
+.PP
+Not covered: windows pinned to all desktops (they aren't one desktop's); notifications,
+which Plasma shows, not the app (turn on Do Not Disturb while you record); window previews
+Plasma or KWin draw themselves, like the task manager's tooltips and the Overview; picking
+one window on purpose in a \(lqwindow\(rq capture; and programs that read the screen
+around KWin (KMS capture, which needs root rights) or a camera pointed at it. It costs
+nothing: KWin is told once when a window arrives on or leaves a private desktop. While
+Desktop Save States is turned off, nothing is kept private.
 .SH FLOORP
 One Floorp program normally runs every Floorp window on every desktop, so it cannot be
 paused on one desktop and running on another. \fBsavestate floorp\-setup\fR fixes that by
@@ -276,10 +345,10 @@ running in the background.
 A frozen game keeps its video memory (VRAM). Freezing several large games at once can
 fill the GPU's memory.
 .IP \(bu 2
-While a fullscreen window (usually a game) is on screen, the service keeps more RAM
-free (\fBSAVESTATE_GAME_KEEP_FREE\fR, half of it by default): frozen apps on other desktops
-move to swap as soon as free RAM drops below that, in the background at idle priority,
-so the room is there before the game loads its next level. A game never waits for the
+Frozen apps on other desktops move to swap as soon as free RAM drops below a quarter of it,
+in the background at idle priority, so the room is there before a game loads its next
+level (\fBSAVESTATE_GAME_KEEP_FREE\fR sets aside more while a fullscreen window is on
+screen, if you want; by default it's the same line). A game never waits for the
 kernel to free memory in the middle of a frame.
 .SH CALLS, SCRIPTS AND SERVERS
 .IP \(bu 2
@@ -313,8 +382,9 @@ Unchanged: memory in RAM, GPU memory in VRAM. No CPU is used and no new work is 
 the GPU.
 .TP
 .B Frozen, and RAM runs low
-When free RAM drops below \fBSAVESTATE_KEEP_FREE\fR (a quarter of it by default, half
-while a fullscreen window is on screen), frozen apps' normal memory moves to swap, the
+When free RAM drops below \fBSAVESTATE_KEEP_FREE\fR (a quarter of it by default, or
+\fBSAVESTATE_GAME_KEEP_FREE\fR while a fullscreen window is on screen, if that's set
+higher), frozen apps' normal memory moves to swap, the
 biggest first, until free RAM is back above that line plus 5% of RAM. It's done at idle
 priority by up to four helper processes (\fBsavestate\-swap\fR in \fBtop\fR): only CPU time
 nothing else wants is used, so a game you play meanwhile isn't slowed down, and it's done
@@ -437,8 +507,12 @@ frozen \fBSAVESTATE_RECLAIM_AFTER\fR seconds, needed or not (how it worked befor
 .B SAVESTATE_KEEP_FREE=25
 Percent of RAM to keep free (\fBlow\-ram\fR).
 .TP
-.B SAVESTATE_GAME_KEEP_FREE=50
-Percent of RAM to keep free while a fullscreen window is on screen (\fBlow\-ram\fR).
+.B SAVESTATE_GAME_KEEP_FREE=
+Percent of RAM to keep free while a fullscreen window (usually a game) is on screen
+(\fBlow\-ram\fR), e.g. 50. Empty: the same as \fBSAVESTATE_KEEP_FREE\fR, the default since
+1.5 (until then it was 50, which moved gigabytes to swap in the middle of a game while
+there was still plenty of room; a settings file still holding that old default is
+switched to the new one).
 .TP
 .B SAVESTATE_RECLAIM_AFTER=120
 Seconds an app stays frozen before its memory moves to swap (\fBfrozen\fR). 0 = never.
@@ -459,6 +533,10 @@ Your rules for single apps (see \fBAPP RULES\fR).
 .TP
 .I ~/.config/desktop\-savestate/off
 Present while it's turned off (\fBsavestate off\fR).
+.TP
+.I ~/.config/kwinrc
+\fB[Script\-desktop\-savestate] PrivateDesktops\fR: the private desktops, by KWin's
+desktop ids (\fBsavestate private\fR sets it).
 .TP
 .I ~/.config/systemd/user/dbus\-broker.service.d/desktop\-savestate.conf
 While it's turned off: overrides the package's message\-bus setting.

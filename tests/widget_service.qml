@@ -76,7 +76,11 @@ Item {
                 step = 4
             }
             break
-        case 4:     // (a moment for the details it asks for after that)
+        case 4:     // private desktops: the widget's Hide button (KWin's shortcut for it)
+            s.privateShow(false)
+            step = 5
+            break
+        case 5:     // (a moment for that, and the details it asked for after Changed)
             s.looking = false
             done()
             break

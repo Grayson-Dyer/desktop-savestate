@@ -63,9 +63,9 @@ A few things worth knowing:
   "squeezed, still in RAM".
 - **GPU memory is never moved.** A frozen game or AI tool keeps every byte of VRAM it had.
   Other GPU programs have to fit in what's left.
-- Memory moves to swap only when RAM runs low: below a quarter of it free, or half while a
-  fullscreen window (usually a game) is on screen, biggest apps first, until it's 5% of RAM
-  above that line. While there's room, frozen programs stay fully in RAM. `savestate
+- Memory moves to swap only when RAM runs low: below a quarter of it free (you can set more
+  aside while a fullscreen window, usually a game, is on screen), biggest apps first, until
+  it's 5% of RAM above that line. While there's room, frozen programs stay fully in RAM. `savestate
   settings` changes the line or switches to the old way (after 2 minutes frozen); a
   `keep-in-ram` rule keeps one app out of swap.
 
@@ -200,9 +200,12 @@ the same way. Save important work as usual, or hibernate.
   `/proc/meminfo` (one `pread` on a file kept open) while a frozen app could still move,
   every 1 to 10 seconds depending on how far free RAM is above the line (it assumes a game
   can fill 2 GiB/s). Below `SAVESTATE_KEEP_FREE` it moves the biggest frozen apps (frozen
-  at least 10 s, `swap-first` rules first) until free RAM is 5% of RAM above the line. A
-  fullscreen window on the current desktop, reported by the KWin script, raises the line
-  to `SAVESTATE_GAME_KEEP_FREE` and triggers a look at once. The reason to act early:
+  at least 10 s, `swap-first` rules first) until free RAM is 5% of RAM above the line. If
+  `SAVESTATE_GAME_KEEP_FREE` is set higher, a fullscreen window on the current desktop,
+  reported by the KWin script, raises the line to it and triggers a look at once. By
+  default (since 1.5) it's the same line: compressing gigabytes in the middle of a game
+  costs the game memory bandwidth and CPU cache, even at idle priority, while there's
+  plenty of room. The reason to act early at all:
   memory the kernel frees at the last moment is freed by the program asking for it
   (direct reclaim), which spends its own time compressing other memory into zram, and a
   game feels that as dropped frames. In a test on a 2-core VM, a game loading 2.5 GB
@@ -212,12 +215,37 @@ the same way. Save important work as usual, or hibernate.
   changes: `keep-in-ram` takes an app out of the moves, `swap-first` puts it first and
   skips the 10 s wait, `swap-after` plans a move by time, and `freeze-after` replaces the
   freeze delay for that app (the recheck timer is set for the soonest wait).
-- The panel widget asks the service for an `Overview` (frozen apps, memory, free RAM) with
-  one `busctl` call when Plasma starts, when you hover over it, and every 2 s while it's
-  open (every 10 s if it's on the desktop rather than in a panel); its buttons run
-  `savestate rule` and the service's `KeepRunning`.
+- The panel widget talks to the service over D-Bus from QML (Plasma's own
+  `org.kde.plasma.workspace.dbus` module), so it starts no programs, and it doesn't poll.
+  It asks for the service's `Summary` (paused, how many apps are frozen and in swap, the
+  worst problem) when it starts, and from then on the service sends the same as a `Changed`
+  signal whenever it changes, at most one per 150 ms (a desktop switch thaws and freezes
+  several apps in a row). The `Overview` (memory, swap, every app on other desktops and why
+  it is or isn't frozen, problems) is asked for only while the details are on screen: when
+  they open, when `Changed` arrives, and every 2 s (every 15 s on the desktop, where
+  they're always open). A click calls `SetPaused`; the buttons call `KeepRunning` and
+  `KeepInRam` (which runs `savestate rule`, so there's one way rules get written). When
+  the service isn't on the bus, the widget asks the systemd user manager for its unit
+  file's state: `masked` is `savestate off`; anything else is "not running", and a click
+  calls `StartUnit`. Problems the widget shows: an app that couldn't be unfrozen (an error)
+  or frozen or moved to swap, swap missing or nearly full while RAM is low, an old KWin
+  script or none loaded, mistakes in `rules.txt`, a crowded message bus, logout or
+  shutdown not being watched. Each one stays until it's fixed or 10 minutes after it last
+  happened.
 - App launches are watched through systemd's `UnitNew` signal to wake a frozen copy of the
   same app.
+- Private desktops are the KWin script's alone (the service only shows them in the
+  widget): for each top-level window that arrives on or moves to a private desktop it sets
+  KWin's `excludeFromCapture` (the window menu's "Hide from Screenshots and Screen
+  Recordings"), which KWin passes on to the window's popups and dialogs and honours in
+  every screen cast and screenshot it makes. It clears only what it set itself, so your
+  own choice for a window stays, and it treats a window you show on a private desktop as
+  yours. Which desktops are private is `PrivateDesktops` in `kwinrc`, group
+  `[Script-desktop-savestate]`, by desktop id; `savestate private` writes it and asks
+  KWin to read its settings again (`org.kde.KWin.reconfigure`), and the script re-reads it
+  on KWin's `configChanged`. Showing them for a while is a script-only state, reached
+  through its shortcuts (`invokeShortcut` on kglobalaccel for `savestate private show` and
+  `hide`), so every login starts hidden. While no desktop is private, nothing runs for it.
 - While anything is frozen, the service reads the message bus's own figures every 15
   seconds (`org.freedesktop.DBus.Debug.Stats.GetStats`, which dbus-broker answers for
   your own session bus). A frozen app with more than 1 MiB or 16 files waiting for it

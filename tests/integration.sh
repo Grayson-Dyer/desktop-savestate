@@ -164,13 +164,15 @@ ok '[ "$(md5sum < $LAYOUT)" = "$C" ]' "no window reports since it started: the s
 ok 'grep -q "^kept the saved layout: no windows reported since the service started" $T/log' "and the log says so"
 
 # 16. Frozen apps move to swap only when RAM runs low (the default since 1.3): nothing while
-#     there's room; when it's low and a game goes fullscreen, the service looks at once
-#     and moves the frozen app (its rule lets it go first, without the usual 10 s wait)
+#     there's room; when it's low and a game goes fullscreen with more set aside for games
+#     (SAVESTATE_GAME_KEEP_FREE=50; the same line by default since 1.5), the service looks
+#     at once and moves the frozen app (its rule lets it go first, without the usual 10 s wait)
 mem() { printf 'MemTotal:       33554432 kB\nMemFree:         1000000 kB\nMemAvailable:   %s kB\n' "$1" > $T/meminfo; }
 mem 20971520
 printf 'code-2 swap-first\n' > $HOME/.config/desktop-savestate/rules.txt
 : > $S/app-code-2.scope/memory.reclaim
-export SAVESTATE_SWAP_WHEN=low-ram SAVESTATE_MEMINFO=$T/meminfo; start_service; unset SAVESTATE_SWAP_WHEN SAVESTATE_MEMINFO
+export SAVESTATE_SWAP_WHEN=low-ram SAVESTATE_MEMINFO=$T/meminfo SAVESTATE_GAME_KEEP_FREE=50; start_service
+unset SAVESTATE_SWAP_WHEN SAVESTATE_MEMINFO SAVESTATE_GAME_KEEP_FREE
 upd '{"script":3,"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","x","normal",false,["d2"],"{k}"]]}'
 sleep 1.5
 ok '[ "$(cat $S/app-code-2.scope/cgroup.freeze)" = 1 ] && [ ! -s $S/app-code-2.scope/memory.reclaim ]' \

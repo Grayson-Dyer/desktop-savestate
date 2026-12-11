@@ -2,7 +2,9 @@
 # The KWin script in a real KWin (Plasma 6, virtual screen, no GPU). A stand-in service
 # records what the script tells it, and the script must: report windows, ask where a
 # newly opened window belongs and move it there (putting windows back after login),
-# report desktop switches, and report a window going fullscreen.
+# report desktop switches, and report a window going fullscreen. With Desktop 2 private,
+# the window on it is kept out of screenshots and recordings (KWin's own setting), and
+# isn't any more once KWin's settings say Desktop 2 is normal again.
 #   tests/real_kwin.sh       (needs kwin_wayland and Qt's qml tool; skips without them)
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -55,10 +57,11 @@ ok_within 15 'kwin status org.kde.KWin >/dev/null' "KWin starts (virtual screen)
 kwin call "${VDM[@]}" createDesktop us 1 "Desktop 2" >/dev/null
 D2=$(kwin --json=short get-property "${VDM[@]}" desktops | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][1][1])')
 ok '[ -n "$D2" ]' "two virtual desktops"
+kwriteconfig6 --file kwinrc --group Script-desktop-savestate --key PrivateDesktops "$D2"   # (savestate private on 2)
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$PWD/kwin/contents/code/main.js" desktop-savestate >/dev/null
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
 ok_within 10 'grep -q "^\[\"Update\"" "$T/calls"' "the script loads and reports to the service"
-ok_within 5 'report 0 "u.get(\"script\") == 3 and u.get(\"current\") == \"Desktop 1\""' "its reports say what script it is and where you are"
+ok_within 5 'report 0 "u.get(\"script\") == 4 and u.get(\"current\") == \"Desktop 1\""' "its reports say what script it is and where you are"
 
 # A window opens while the service is putting windows back: it belongs on Desktop 2
 echo "$D2" > "$T/place"
@@ -70,6 +73,24 @@ QMLEOF
 WAYLAND_DISPLAY=wayland-savestate QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software "$QML" "$T/window.qml" > "$T/app.log" 2>&1 & APP=$!
 ok_within 15 'grep "^\[\"Place\"" "$T/calls" | grep -q "\[\"Place\", $APP,"' "it asks where a newly opened window belongs"
 ok_within 10 'report $APP "w and w[7] == [\"$D2\"] and not w[1] and w[2] == \"Desktop 2\""' "and moves it to Desktop 2 when told"
+# Desktop 2 is private: the window there is kept out of screenshots and recordings (a
+# second script of the test's own reads KWin's setting for it)
+PROBES=0
+probe() {   # probe: what KWin says about the test window, into the stand-in's log
+  PROBES=$((PROBES + 1))
+  cat > "$T/probe$PROBES.js" <<'JSEOF'
+for (const w of workspace.windowList())
+    if (w.caption === "savestate test window")
+        callDBus("local.savestate", "/local/savestate", "local.savestate", "Probe", String(w.excludeFromCapture));
+JSEOF
+  kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$T/probe$PROBES.js" "savestate-test-probe$PROBES" >/dev/null
+  kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
+}
+probed() { [ "$(grep '^\["Probe"' "$T/calls" | tail -1)" = "[\"Probe\", \"$1\"]" ]; }
+probe
+ok_within 10 'probed true' "private Desktop 2: its window is kept out of screenshots and recordings"
+ok_within 5 'report $APP "u[\"private\"] == {\"desktops\": [[\"$D2\", \"Desktop 2\"]], \"shown\": False}"' \
+  "  and the service is told which desktops are private"
 echo "done" > "$T/place"
 # Switching desktops is reported, and the window is on screen there
 kwin set-property "${VDM[@]}" current s "$D2"
@@ -82,6 +103,11 @@ JSEOF
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$T/fullscreen.js" savestate-test-fullscreen >/dev/null
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
 ok_within 10 'report $APP "w[6] is True"' "a window going fullscreen is reported"
+# savestate private off 2: KWin reads its settings again, and the window shows in recordings
+kwriteconfig6 --file kwinrc --group Script-desktop-savestate --key PrivateDesktops --delete
+kwin --expect-reply=no call org.kde.KWin /KWin org.kde.KWin reconfigure
+sleep 1; probe
+ok_within 10 'probed false' "Desktop 2 normal again: its window shows in screenshots and recordings again"
 
 ok '! grep -E "main\.js:[0-9]+" "$T/kwin.log"' "no errors from the script"
 ok 'kill -0 $KW' "KWin is still running"

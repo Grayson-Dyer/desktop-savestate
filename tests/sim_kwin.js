@@ -23,7 +23,7 @@ global.callDBus = (...a) => {
     if (a[3] === "Place" && typeof cb === "function") cb(placeAnswer);   // service replies
 };
 const shortcuts = {};
-global.registerShortcut = (n, t, k, f) => { shortcuts[k] = f; };
+global.registerShortcut = (n, t, k, f) => { shortcuts[k || n] = f; };
 eval(fs.readFileSync("kwin/contents/code/main.js", "utf8"));
 
 const last = name => calls.filter(c => c[3] === name).at(-1);
@@ -135,8 +135,89 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     g.fullScreen = true; g.fullScreenChanged.emit(); flush();
     assert.strictEqual(updates().length, before + 1, "going fullscreen is reported");
     const last = JSON.parse(updates().at(-1)[4]);
-    assert.strictEqual(last.script, 3);
+    assert.strictEqual(last.script, 4);
     assert.strictEqual(last.windows.find(w => w[0] === 30)[6], true, "with the fullscreen flag");
     console.log("one report per burst ok");
+}
+// Private desktops: their windows stay out of screenshots and screen recordings
+{
+    const vm = require("vm");
+    function PW(pid, desktops, opts = {}) {      // a window with KWin's "exclude from capture"
+        const w = W(pid, desktops, Object.assign({ utility: false, transient: false }, opts));
+        let hidden = !!opts.excludeFromCapture;
+        w.excludeFromCaptureChanged = Sig();
+        Object.defineProperty(w, "excludeFromCapture", {
+            get: () => hidden,
+            set: v => {
+                v = w.forced === undefined ? !!v : w.forced;     // (a window rule that forces it wins)
+                if (v !== hidden) { hidden = v; w.excludeFromCaptureChanged.emit(); }
+            } });
+        return w;
+    }
+    let conf = "d2";
+    const options = { configChanged: Sig() };
+    const osd = [], sent = [], keys = {};
+    const list = [PW(10, [D1]), PW(20, [D2]), PW(30, [], { onAllDesktops: true }),
+                  PW(40, [D2], { excludeFromCapture: true }),          // hidden before the script was reloaded
+                  PW(50, [D2], { normalWindow: false, popupWindow: true })];
+    const ws = { currentDesktop: D1, desktops: [D1, D2, D3], windowList: () => list,
+                 windowAdded: Sig(), windowRemoved: Sig(), currentDesktopChanged: Sig() };
+    vm.runInNewContext(fs.readFileSync("kwin/contents/code/main.js", "utf8"), {
+        workspace: ws, options, readConfig: (k, d) => (k === "PrivateDesktops" ? conf : d),
+        callDBus: (...a) => (a[3] === "showText" ? osd : sent).push(a),
+        registerShortcut: (n, t, k, f) => { keys[n] = [k, f]; } });
+    const hid = w => w.excludeFromCapture;
+    const report = () => JSON.parse(sent.filter(c => c[3] === "Update").at(-1)[4]);
+    const press = n => keys[n][1]();
+    assert.ok(hid(list[1]) && !hid(list[0]), "Desktop 2 is private: its window is hidden, Desktop 1's isn't");
+    assert.ok(!hid(list[2]), "a window pinned to all desktops is left alone");
+    assert.ok(!hid(list[4]), "popups get it from their window, from KWin: not set here");
+    assert.deepStrictEqual(report().private, { desktops: [["d2", "Desktop 2"]], shown: false });
+    assert.strictEqual(keys.DesktopSaveStatePrivate[0], "Meta+Shift+P");
+    // moving windows on and off it
+    list[0].desktops = [D2]; list[0].desktopsChanged.emit(); assert.ok(hid(list[0]), "moved onto it: hidden");
+    list[0].desktops = [D1]; list[0].desktopsChanged.emit(); assert.ok(!hid(list[0]), "moved off: shown again");
+    list[3].desktops = [D3]; list[3].desktopsChanged.emit();
+    assert.ok(!hid(list[3]), "one hidden before a reload counts as this script's: shown when it leaves");
+    // a window you hid yourself stays hidden wherever it goes
+    const mine = PW(60, [D1]); list.push(mine); ws.windowAdded.emit(mine);
+    mine.excludeFromCapture = true;
+    mine.desktops = [D2]; mine.desktopsChanged.emit(); mine.desktops = [D1]; mine.desktopsChanged.emit();
+    assert.ok(hid(mine), "yours stays hidden");
+    // one you show yourself on a private desktop stays shown there, until it leaves
+    list[1].excludeFromCapture = false;
+    list[1].desktops = [D2, D3]; list[1].desktopsChanged.emit();
+    assert.ok(!hid(list[1]), "you showed it: it stays shown");
+    list[1].desktops = [D1]; list[1].desktopsChanged.emit(); list[1].desktops = [D2]; list[1].desktopsChanged.emit();
+    assert.ok(hid(list[1]), "back on the private desktop later: hidden again");
+    // a window opening there is hidden right away
+    const nw = PW(70, [D2]); list.push(nw); ws.windowAdded.emit(nw);
+    assert.ok(hid(nw), "a new window there: hidden at once");
+    // Meta+Shift+P: recordings may see them, with a message on screen; again: hidden
+    press("DesktopSaveStatePrivate");
+    assert.ok(!hid(nw) && !hid(list[1]) && hid(mine), "shown for now (yours stays hidden)");
+    assert.deepStrictEqual(osd.at(-1).slice(4), ["view-visible", "Private desktops show in screenshots and recordings"]);
+    assert.strictEqual(report().private.shown, true, "and the service is told");
+    const nw2 = PW(80, [D2]); list.push(nw2); ws.windowAdded.emit(nw2);
+    assert.ok(!hid(nw2), "while shown, new windows there aren't hidden either");
+    press("DesktopSaveStatePrivate");
+    assert.ok(hid(nw) && hid(nw2) && hid(list[1]), "hidden again");
+    assert.strictEqual(osd.at(-1)[5], "Private desktops are hidden from screenshots and recordings");
+    press("DesktopSaveStatePrivateShow"); press("DesktopSaveStatePrivateShow");
+    assert.ok(!hid(nw), "show (savestate private show)"); press("DesktopSaveStatePrivateHide");
+    assert.ok(hid(nw), "hide (savestate private hide)");
+    // the setting changes (savestate private on/off): KWin's settings are read again
+    conf = "d3"; options.configChanged.emit();
+    assert.ok(!hid(nw) && !hid(list[1]) && hid(list[3]), "Desktop 3 private now, Desktop 2 not");
+    assert.deepStrictEqual(report().private.desktops, [["d3", "Desktop 3"]]);
+    // a window rule that forces it wins, and nothing breaks
+    const forced = PW(90, [D3], { forced: false }); list.push(forced); ws.windowAdded.emit(forced);
+    assert.ok(!hid(forced), "a window rule that says no wins");
+    // no private desktop: everything this script hid is shown, and the key says how to make one
+    conf = ""; options.configChanged.emit();
+    assert.ok(!hid(list[3]) && hid(mine), "only what this script hid");
+    press("DesktopSaveStatePrivate");
+    assert.strictEqual(osd.at(-1)[5], "No private desktops yet: make one with savestate private on");
+    console.log("private desktops ok");
 }
 console.log("kwin script tests OK");
