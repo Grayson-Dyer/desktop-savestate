@@ -9,15 +9,17 @@ mkdir -p "$T/home" "$T/bin" "$T/slice"
 cat > "$T/bin/busctl" <<'EOS'
 #!/bin/bash
 [ -e "$SERVICE_DOWN" ] && exit 1
+echo "$*" >> "$CALLS"
 case "$*" in
   *SwapStatus*) echo 's "frozen apps move to swap when free RAM drops below 8.0 GiB (25%, 50% while a fullscreen window is on screen); 14.2 GiB free now"' ;;
+  *SetPaused*) echo 's "{}"' ;;
   *) exit 1 ;;
 esac
 EOS
 printf '#!/bin/sh\necho active\n' > "$T/bin/systemctl"
 chmod +x "$T/bin/busctl" "$T/bin/systemctl"
 ss() { env HOME="$T/home" PATH="$T/bin:$PATH" SAVESTATE_APP_SLICE="$T/slice" SAVESTATE_DATA_DIR="$PWD/share" \
-         SERVICE_DOWN="$T/down" bash bin/savestate "$@" 2>&1; }
+         SERVICE_DOWN="$T/down" CALLS="$T/calls" bash bin/savestate "$@" 2>&1; }
 R="$T/home/.config/desktop-savestate/rules.txt"
 rules() { grep -v '^#' "$R" | grep -v '^$'; }       # the rules, without the template's comments
 
@@ -59,12 +61,22 @@ ok '[[ "$out" == *"Frozen apps move to swap when free RAM drops below 8.0 GiB (2
    "status: when frozen apps move to swap"
 touch "$T/down"; out=$(ss status)
 ok '[[ "$out" != *"move to swap"* && "$out" == *"FROZEN APP"* ]]' "status: service not running, the rest still shows"
+# 4b. pause and resume: the service is told, so it (and the panel widget) acts at once
+rm -f "$T/down"; : > "$T/calls"; P="$T/home/.config/desktop-savestate/paused"
+out=$(ss pause)
+ok '[ -e "$P" ] && grep -q "SetPaused b true" "$T/calls" && [[ "$out" == "Paused: everything unfrozen"* ]]' \
+   "pause: its file, and the service told"
+out=$(ss resume)
+ok '[ ! -e "$P" ] && grep -q "SetPaused b false" "$T/calls" && [ "$out" = "Resumed: apps on other desktops freeze again." ]' \
+   "resume: apps freeze again right away"
+touch "$T/down"; out=$(ss resume)
+ok '[[ "$out" == *"once the service runs"* ]]' "resume with the service down: says when it takes effect"
 # 5. trace: records (here for 3 s, without a service, PipeWire or a working ping) and
 # writes its report into the home folder
 rm -f "$T/down"; mkdir -p "$T/slice/app-test-1.scope"; printf 'populated 1\nfrozen 0\n' > "$T/slice/app-test-1.scope/cgroup.events"
 out=$(SAVESTATE_LIBDIR="$PWD/lib" SAVESTATE_TRACE_MAX=3 SAVESTATE_TRACE_DIR="$T/home" ss trace < /dev/null); rc=$?
 report=$(find "$T/home" -maxdepth 1 -name "savestate-trace-*.txt" | head -1)
-ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.3\.3" "$report"' \
+ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.4\.0" "$report"' \
    "trace: records, stops after its time, writes the report"
 ok '[[ "$out" == *"Full report: $report"* && "$out" == *"WHAT IT POINTS TO"* ]]' "trace: shows the summary and where the report is"
 

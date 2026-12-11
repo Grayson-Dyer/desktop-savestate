@@ -52,8 +52,10 @@ using, and it never kills or restarts anything.
 - **Never-freeze list:** Discord, Steam, Spotify, OBS and your terminal stay live by default.
 - **Rules for single apps:** keep one in RAM so it's always instant, swap another first, or
   let a chat app keep running a few minutes after you leave its desktop.
-- **Panel widget:** what's paused, how much memory it holds, and one-click "keep running" /
-  "keep in RAM", at no cost while it's closed.
+- **Panel widget:** an ice cube you click to pause freezing (it melts into a drop) or start
+  it again. Hover over it for RAM and swap at a glance, every app on other desktops and
+  what it's doing, anything that's wrong, and one-click "keep running" / "keep in RAM".
+  It costs nothing while you don't look at it: no polling, no programs started.
 - **One browser per desktop:** `savestate floorp-setup` gives each desktop its own Floorp,
   so each one pauses on its own.
 - **Handles single-copy apps:** launching an app whose running copy is paused elsewhere
@@ -131,7 +133,7 @@ optional.
 | `savestate` | Show what's paused and how much memory it uses |
 | `savestate why` | Explain why each app is or isn't paused |
 | `savestate layout` | Which desktop each window goes back to after a restart |
-| `savestate pause` / `resume` | Turn pausing off for a while / back on |
+| `savestate pause` / `resume` | Turn pausing off for a while / back on (or click the widget) |
 | `savestate thaw-all` | Emergency: unfreeze everything now |
 | `savestate exclude` | Edit the never-freeze list |
 | `savestate rules` | Rules for single apps (keep in RAM, swap first, freeze later) |

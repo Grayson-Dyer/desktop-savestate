@@ -212,10 +212,23 @@ the same way. Save important work as usual, or hibernate.
   changes: `keep-in-ram` takes an app out of the moves, `swap-first` puts it first and
   skips the 10 s wait, `swap-after` plans a move by time, and `freeze-after` replaces the
   freeze delay for that app (the recheck timer is set for the soonest wait).
-- The panel widget asks the service for an `Overview` (frozen apps, memory, free RAM) with
-  one `busctl` call when Plasma starts, when you hover over it, and every 2 s while it's
-  open (every 10 s if it's on the desktop rather than in a panel); its buttons run
-  `savestate rule` and the service's `KeepRunning`.
+- The panel widget talks to the service over D-Bus from QML (Plasma's own
+  `org.kde.plasma.workspace.dbus` module), so it starts no programs, and it doesn't poll.
+  It asks for the service's `Summary` (paused, how many apps are frozen and in swap, the
+  worst problem) when it starts, and from then on the service sends the same as a `Changed`
+  signal whenever it changes, at most one per 150 ms (a desktop switch thaws and freezes
+  several apps in a row). The `Overview` (memory, swap, every app on other desktops and why
+  it is or isn't frozen, problems) is asked for only while the details are on screen: when
+  they open, when `Changed` arrives, and every 2 s (every 15 s on the desktop, where
+  they're always open). A click calls `SetPaused`; the buttons call `KeepRunning` and
+  `KeepInRam` (which runs `savestate rule`, so there's one way rules get written). When
+  the service isn't on the bus, the widget asks the systemd user manager for its unit
+  file's state: `masked` is `savestate off`; anything else is "not running", and a click
+  calls `StartUnit`. Problems the widget shows: an app that couldn't be unfrozen (an error)
+  or frozen or moved to swap, swap missing or nearly full while RAM is low, an old KWin
+  script or none loaded, mistakes in `rules.txt`, a crowded message bus, logout or
+  shutdown not being watched. Each one stays until it's fixed or 10 minutes after it last
+  happened.
 - App launches are watched through systemd's `UnitNew` signal to wake a frozen copy of the
   same app.
 - While anything is frozen, the service reads the message bus's own figures every 15

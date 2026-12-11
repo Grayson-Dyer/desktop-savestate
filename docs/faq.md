@@ -184,7 +184,8 @@ floorp      swap-first          # when RAM runs low, this one goes first
 thunderbird freeze-after=10m    # keeps running 10 minutes after you leave its desktop
 ```
 
-The panel widget has buttons for "keep in RAM" and "keep running" too.
+The panel widget has buttons for "keep in RAM" and "keep running" too: hover over its icon
+and point at the app.
 
 ### Will it make my game stutter by freeing RAM?
 

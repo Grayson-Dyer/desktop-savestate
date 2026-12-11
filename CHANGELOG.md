@@ -6,6 +6,42 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-11
+
+### Changed
+- The panel widget is an ice cube now: frozen, with pause bars, while apps on other
+  desktops freeze, and a drop of water while freezing is paused. Click it to pause
+  (everything unfreezes at once) or to start freezing again; it melts and freezes as it
+  changes. It's grey while turned off or not running (then a click starts the service),
+  with a badge in the corner when something is wrong.
+- Hovering over it opens its details, which you can move into and use: whether it's
+  freezing; what's wrong, if anything, and what to do about it; RAM and swap as bars with
+  percentages, how much of each frozen apps hold, and the line past which they move to
+  swap; and every app on other desktops: frozen for how long, moving to swap or in swap
+  (with a bar of how much), or why it isn't frozen (kept running, on the never-freeze
+  list, paused, about to freeze). Pointing at an app shows its "keep running" and "keep in
+  RAM" buttons. Middle-click keeps the details open; on the desktop they're always shown.
+- The widget costs nothing while you don't look at it. It used to run a program (`busctl`)
+  every 2 seconds while open, every 10 on the desktop; now it talks to the service over
+  D-Bus directly, the service tells it when what the icon shows changes, and the details
+  are only asked for while they're on screen.
+- `savestate resume` takes effect at once: apps on other desktops freeze again without
+  waiting for the next desktop switch.
+
+### Added
+- The service tells the widget what has gone wrong: an app it couldn't unfreeze (with
+  `savestate thaw-all` as the fix), freeze or move to swap; no swap, or swap nearly full,
+  while RAM is low; an old KWin script, or none running; mistakes in `rules.txt`; a
+  message bus crowded by a program leaking connections; logout or shutdown not being
+  watched. Each stays on show until it's fixed, or 10 minutes after it last happened.
+- New service calls on D-Bus: `Summary`, `SetPaused`, `KeepInRam` and the `Changed`
+  signal; `Overview` also lists apps on other desktops that aren't frozen and why, and
+  the system's swap.
+
+### Note
+- After updating, the new widget shows once Plasma restarts: log out and back in, or run
+  `systemctl --user restart plasma-plasmashell`.
+
 ## [1.3.3] - 2026-12-07
 
 ### Fixed
@@ -349,7 +385,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.3.3...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.4.0
 [1.3.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.3
 [1.3.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.2
 [1.3.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.1

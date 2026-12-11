@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<!-- Desktop Save States widget: on (apps on other desktops freeze) -->
+  <defs>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#cdf4ff"/>
+      <stop offset="0.55" stop-color="#86ccff"/>
+      <stop offset="1" stop-color="#4a95ff"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#f4fdff"/>
+      <stop offset="1" stop-color="#c3efff"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fd2ff"/>
+      <stop offset="1" stop-color="#2f74e2"/>
+    </linearGradient>
+  </defs>
+  <path d="M10 19 L20 10 Q21 9 22.5 9 H54 Q55.5 9 54.5 10.5 L45 19 Z" fill="url(#top)" stroke="#1d58c4" stroke-opacity="0.5" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M45 19 L54 10.5 Q55 9.5 55 11 V44 Q55 45.5 54 46.5 L45 55 Z" fill="url(#side)" stroke="#1d58c4" stroke-opacity="0.5" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect x="9" y="19" width="36" height="37" rx="6" fill="url(#front)" stroke="#1d58c4" stroke-opacity="0.6" stroke-width="1.5"/>
+  <!-- glossy edges and frost -->
+  <path d="M13 20.8 H41" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M10.8 24 V40" stroke="#ffffff" stroke-opacity="0.75" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M13.5 25.5 Q14 22.5 17.5 22.5 H25 L13.5 34 Z" fill="#ffffff" fill-opacity="0.5"/>
+  <circle cx="14.5" cy="50.5" r="1.5" fill="#ffffff" fill-opacity="0.6"/>
+  <circle cx="18.5" cy="52.5" r="0.9" fill="#ffffff" fill-opacity="0.55"/>
+  <!-- pause -->
+  <rect x="17.5" y="28.5" width="7" height="19.5" rx="2.2" fill="#0f3a9e"/>
+  <rect x="29.5" y="28.5" width="7" height="19.5" rx="2.2" fill="#0f3a9e"/>
+</svg>

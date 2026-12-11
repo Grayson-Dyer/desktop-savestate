@@ -1,269 +1,150 @@
 /*
-    Desktop Save States panel widget: what's frozen and how much memory it holds, with
-    freezing on/off, and per app: keep it running (like Meta+K) or keep it in RAM.
+    Desktop Save States panel widget. An ice cube while apps on other desktops freeze, a
+    drop of water when it's paused (thawed): click it to pause or start again. Hover over
+    it for the details: RAM and swap, every app on other desktops and what it's doing,
+    and anything that's wrong. Middle-click keeps the details open.
 
-    It costs nothing while closed: the service is only asked (one busctl call) when
-    Plasma starts, when you hover over the icon, and every 2 seconds while it's open.
-    (On the desktop instead of a panel it's always open: every 10 seconds.)
+    It costs nothing while you don't look at it: no polling and no programs started (see
+    Backend.qml).
 */
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
-import org.kde.plasma.components as PlasmaComponents3
-import org.kde.plasma.extras as PlasmaExtras
-import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
 
 PlasmoidItem {
     id: root
 
-    // The service's last Overview (see the daemon), or null when it isn't running
-    property var info: null
-    // Turned off with 'savestate off': then the service isn't even asked
-    property bool off: false
-    property bool busy: false
-    readonly property var apps: info ? info.apps : []
-    readonly property int frozenCount: apps.filter(a => a.state !== "running").length
-    readonly property string overviewCommand:
-        "test -e \"$HOME/.config/desktop-savestate/off\" && echo off || "
-        + "busctl --user --auto-start=no --json=short call local.savestate /local/savestate local.savestate Overview"
+    property bool tipShown: false     // the details are showing on hover
+    property bool fullShown: false    // ...or the full view is (on the desktop, or kept open)
+    readonly property bool inPanel: Plasmoid.formFactor === PlasmaCore.Types.Horizontal
+                                    || Plasmoid.formFactor === PlasmaCore.Types.Vertical
 
-    Plasmoid.icon: off ? "media-playback-stop" : info && info.paused ? "media-playback-pause" : "desktop-savestate"
-    toolTipMainText: "Desktop Save States"
-    toolTipSubText: summary()
+    Backend {
+        id: service
+        looking: root.tipShown || (root.inPanel ? root.expanded : root.fullShown)
+        quick: root.tipShown || (root.inPanel && root.expanded)
+    }
 
-    function size(bytes) {
-        if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(1) + " GiB"
-        return Math.round(bytes / 1048576) + " MiB"
-    }
-    function age(seconds) {
-        if (seconds < 60) return seconds + " s"
-        if (seconds < 3600) return Math.floor(seconds / 60) + " min"
-        return Math.floor(seconds / 3600) + " h " + Math.floor(seconds % 3600 / 60) + " min"
-    }
-    function quote(text) {
-        return "'" + String(text).replace(/'/g, "'\\''") + "'"
-    }
-    function summary() {
-        if (off) return "Turned off: nothing of it runs (turn it back on with: savestate on)"
-        if (!info) return "Not running (start it with: savestate start)"
-        if (info.paused) return "Paused: nothing gets frozen"
-        let ram = 0, swapped = 0
-        for (const a of apps) {
-            if (a.state !== "running") { ram += a.ram; swapped += a.swap }
+    // Plasma's own tooltip can't hold buttons: ours is in the icon (see compactRepresentation)
+    toolTipMainText: ""
+    toolTipSubText: ""
+    // In a panel always the icon (the details open on hover); on the desktop the details
+    // once there's room for them (Plasma counts that as expanded, for good)
+    switchWidth: inPanel ? 0 : Kirigami.Units.gridUnit * 14
+    switchHeight: inPanel ? 0 : Kirigami.Units.gridUnit * 12
+
+    Plasmoid.contextualActions: [
+        PlasmaCore.Action {
+            text: service.mode === "paused" ? "Start freezing again" : "Pause freezing"
+            icon.name: service.mode === "paused" ? "media-playback-start" : "media-playback-pause"
+            visible: service.running
+            onTriggered: service.toggle()
+        },
+        PlasmaCore.Action {
+            text: "Start the service"
+            icon.name: "media-playback-start"
+            visible: service.mode === "stopped"
+            onTriggered: service.start()
+        },
+        PlasmaCore.Action {
+            text: "Show details"
+            icon.name: "view-list-details"
+            visible: root.inPanel
+            onTriggered: root.expanded = true
         }
-        let text = frozenCount === 1 ? "1 app frozen" : frozenCount + " apps frozen"
-        if (frozenCount > 0) text += " (" + size(ram) + " in RAM, " + size(swapped) + " in swap)"
-        if (info.total > 0) text += " · " + size(info.free) + " of RAM free"
-        return text
-    }
-    function details(app) {
-        const parts = []
-        if (app.desktop) parts.push(app.desktop)
-        if (app.state === "running") parts.push("kept running")
-        else if (app.state === "swapping") parts.push("frozen, moving to swap")
-        else parts.push("frozen " + age(app.frozen_s) + (app.state === "swapped" ? ", in swap" : ""))
-        parts.push(size(app.ram) + (app.swap > 0 ? " + " + size(app.swap) + " swap" : ""))
-        return parts.join(" · ")
-    }
+    ]
 
-    function refresh() {
-        commands.connectSource(overviewCommand)
-    }
-    function run(command) {
-        busy = true
-        commands.connectSource(command)
-    }
-
-    P5Support.DataSource {
-        id: commands
-        engine: "executable"
-        connectedSources: []
-        onNewData: (source, data) => {
-            disconnectSource(source)
-            if (source === root.overviewCommand) {
-                const out = (data["stdout"] || "").trim()
-                root.off = out === "off"
-                try {
-                    root.info = root.off ? null : JSON.parse(JSON.parse(out).data[0])
-                } catch (e) {
-                    root.info = null           // the service isn't running
-                }
-            } else {
-                root.busy = false
-                root.refresh()
-            }
-        }
-    }
-
-    readonly property bool onDesktop: Plasmoid.formFactor === PlasmaCore.Types.Planar
-                                      || Plasmoid.formFactor === PlasmaCore.Types.MediaCenter
-    // (Plasma counts a widget on the desktop as always expanded: it shows its full view)
-    Timer {
-        interval: root.onDesktop ? 10000 : 2000
-        repeat: true
-        running: root.expanded || root.onDesktop
-        triggeredOnStart: true
-        onTriggered: root.refresh()
-    }
-    Component.onCompleted: refresh()
-
+    // --- in a panel: the icon, with the details on hover --------------------------------
     compactRepresentation: MouseArea {
         id: compact
-        hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-        onContainsMouseChanged: if (containsMouse) root.refresh()
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: Plasmoid.title
+        Accessible.description: details.title + ". " + details.subtitle
+
         onClicked: mouse => {
-            if (mouse.button === Qt.MiddleButton && root.info)
-                root.run(root.info.paused ? "savestate resume" : "savestate pause")
-            else
+            if (mouse.button === Qt.MiddleButton)
                 root.expanded = !root.expanded
+            else
+                service.toggle()
         }
-        Kirigami.Icon {
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return
+                    || event.key === Qt.Key_Enter || event.key === Qt.Key_Select) {
+                service.toggle()
+                event.accepted = true
+            }
+        }
+
+        IceIcon {
             anchors.fill: parent
-            source: Plasmoid.icon
-            active: compact.containsMouse
+            mode: service.mode
+            problem: service.problem
+            active: tip.containsMouse
+        }
+
+        PlasmaCore.ToolTipArea {
+            id: tip
+            anchors.fill: parent
+            interactive: true
+            location: Plasmoid.location
+            active: !root.expanded
+            mainItem: Item {
+                implicitWidth: details.implicitWidth + Kirigami.Units.largeSpacing * 2
+                implicitHeight: details.implicitHeight + Kirigami.Units.largeSpacing * 2
+                Kirigami.Theme.colorSet: Kirigami.Theme.Window
+                Kirigami.Theme.inherit: false
+                // On screen: in the tooltip's own window, while that's showing and still ours
+                readonly property bool shown: Window.window !== null && Window.window.visible
+                                              && Window.window !== compact.Window.window
+                onShownChanged: root.tipShown = shown
+
+                DetailsView {
+                    id: details
+                    anchors.fill: parent
+                    anchors.margins: Kirigami.Units.largeSpacing
+                    mode: service.mode
+                    summary: service.summary
+                    overview: service.overview
+                    problems: service.problems
+                    problem: service.problem
+                    inToolTip: true
+                    onToggle: service.toggle()
+                    onStart: service.start()
+                    onKeepRunning: (scope, on) => service.keepRunning(scope, on)
+                    onKeepInRam: (app, on) => service.keepInRam(app, on)
+                }
+            }
         }
     }
 
-    fullRepresentation: PlasmaExtras.Representation {
-        Layout.minimumWidth: Kirigami.Units.gridUnit * 20
-        Layout.minimumHeight: Kirigami.Units.gridUnit * 16
-        Layout.preferredWidth: Kirigami.Units.gridUnit * 26
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 24
-        collapseMarginsHint: true
+    // --- on the desktop, or kept open from the panel ------------------------------------
+    fullRepresentation: Item {
+        Layout.preferredWidth: full.implicitWidth + Kirigami.Units.largeSpacing * 2
+        Layout.preferredHeight: full.implicitHeight + Kirigami.Units.largeSpacing * 2
+        Layout.minimumWidth: Layout.preferredWidth
+        Layout.minimumHeight: Layout.preferredHeight
 
-        header: PlasmaExtras.PlasmoidHeading {
-            RowLayout {
-                anchors.fill: parent
-                PlasmaExtras.Heading {
-                    Layout.fillWidth: true
-                    level: 1
-                    text: "Desktop Save States"
-                    elide: Text.ElideRight
-                }
-                PlasmaComponents3.Switch {
-                    visible: !root.off
-                    text: "Freezing"
-                    enabled: root.info !== null && !root.busy
-                    checked: root.info !== null && !root.info.paused
-                    onToggled: root.run(checked ? "savestate resume" : "savestate pause")
-                }
-            }
-        }
+        readonly property bool shown: visible && Window.window !== null && Window.window.visible
+        onShownChanged: root.fullShown = shown
+        Component.onCompleted: root.fullShown = shown
 
-        ColumnLayout {
+        DetailsView {
+            id: full
             anchors.fill: parent
-            spacing: Kirigami.Units.smallSpacing
-
-            PlasmaComponents3.Label {
-                Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                Layout.rightMargin: Kirigami.Units.largeSpacing
-                wrapMode: Text.WordWrap
-                text: root.summary()
-            }
-            PlasmaComponents3.Label {
-                Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                Layout.rightMargin: Kirigami.Units.largeSpacing
-                visible: root.info !== null && !root.info.paused && text !== ""
-                wrapMode: Text.WordWrap
-                opacity: 0.7
-                font: Kirigami.Theme.smallFont
-                text: root.info ? root.info.swap_text.charAt(0).toUpperCase() + root.info.swap_text.slice(1)
-                                  + (root.info.low ? ". RAM is low: moving frozen apps now" : "") : ""
-            }
-
-            PlasmaComponents3.ScrollView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                ListView {
-                    id: list
-                    model: root.apps
-                    clip: true
-                    spacing: Kirigami.Units.smallSpacing
-
-                    PlasmaExtras.PlaceholderMessage {
-                        anchors.centerIn: parent
-                        width: parent.width - Kirigami.Units.gridUnit * 4
-                        visible: list.count === 0
-                        iconName: root.off ? "media-playback-stop" : "desktop-savestate"
-                        text: root.off ? "Turned off" : root.info === null ? "Not running"
-                              : root.info.paused ? "Paused" : "Nothing frozen"
-                        explanation: root.off ? "Nothing of it runs. Turn it back on with: savestate on"
-                                     : root.info === null ? "Start it with: savestate start"
-                                     : root.info.paused ? "Switch freezing back on to pause apps on other desktops"
-                                     : "Apps on desktops you're not looking at pause here"
-                    }
-
-                    delegate: PlasmaComponents3.ItemDelegate {
-                        id: row
-                        required property var modelData
-                        width: ListView.view.width
-                        hoverEnabled: false
-                        down: false
-
-                        contentItem: RowLayout {
-                            spacing: Kirigami.Units.smallSpacing
-                            Kirigami.Icon {
-                                Layout.preferredWidth: Kirigami.Units.iconSizes.medium
-                                Layout.preferredHeight: Kirigami.Units.iconSizes.medium
-                                source: row.modelData.icon
-                                fallback: "application-x-executable"
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 0
-                                PlasmaComponents3.Label {
-                                    Layout.fillWidth: true
-                                    text: row.modelData.name
-                                    elide: Text.ElideRight
-                                }
-                                PlasmaComponents3.Label {
-                                    Layout.fillWidth: true
-                                    text: root.details(row.modelData)
-                                    elide: Text.ElideRight
-                                    opacity: 0.7
-                                    font: Kirigami.Theme.smallFont
-                                }
-                            }
-                            PlasmaComponents3.ToolButton {
-                                icon.name: "window-pin"
-                                display: PlasmaComponents3.AbstractButton.IconOnly
-                                text: "Keep in RAM"
-                                checkable: true
-                                checked: row.modelData.keep_in_ram
-                                enabled: !root.busy
-                                PlasmaComponents3.ToolTip {
-                                    text: parent.checked
-                                        ? "Kept in RAM: never moved to swap (savestate rules)"
-                                        : "Keep in RAM: never move it to swap, so coming back is always instant"
-                                }
-                                onClicked: root.run("savestate rule " + (checked ? "add " : "remove ")
-                                                    + root.quote(row.modelData.id) + " keep-in-ram")
-                            }
-                            PlasmaComponents3.ToolButton {
-                                icon.name: "media-playback-start"
-                                display: PlasmaComponents3.AbstractButton.IconOnly
-                                text: "Keep running"
-                                checkable: true
-                                checked: row.modelData.kept
-                                enabled: !root.busy
-                                PlasmaComponents3.ToolTip {
-                                    text: parent.checked
-                                        ? "Kept running until it closes (like Meta+K)"
-                                        : "Keep running: don't freeze it until it closes (like Meta+K)"
-                                }
-                                onClicked: root.run("busctl --user call local.savestate /local/savestate local.savestate KeepRunning sb "
-                                                    + root.quote(row.modelData.scope) + (checked ? " true" : " false"))
-                            }
-                        }
-                    }
-                }
-            }
+            anchors.margins: Kirigami.Units.largeSpacing
+            mode: service.mode
+            summary: service.summary
+            overview: service.overview
+            problems: service.problems
+            problem: service.problem
+            onToggle: service.toggle()
+            onStart: service.start()
+            onKeepRunning: (scope, on) => service.keepRunning(scope, on)
+            onKeepInRam: (app, on) => service.keepInRam(app, on)
         }
     }
 }

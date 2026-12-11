@@ -130,9 +130,15 @@ BUS_OPEN_FILES = 16384
 # the service notes the most it sees and who holds them, in the log and `savestate doctor`.
 # A program leaking connections is what used up those open files.
 BUS_CROWDED = 300
-VERSION = "1.3.3"
+VERSION = "1.4.0"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
+CLI = os.environ.get("SAVESTATE_CLI", "/usr/bin/savestate")
+# The panel widget is told what its icon shows (paused, frozen, problems) when that
+# changes, this long after the first change: a desktop switch thaws and freezes several
+# apps in a row, and that's one message. Nothing is asked of the service in between.
+WIDGET_DELAY = 150     # ms
+TROUBLE_FOR = 600      # s a problem stays on show after it last happened
 
 # Desktop memory (put windows back on their desktop after a restart)
 LAYOUT_FILE = os.path.join(CONF_DIR, "layout.json")
@@ -219,6 +225,14 @@ last_report = [0.0]    # wall-clock time of KWin's last report
 # For `savestate doctor`
 report = {"kwin_script": "not heard from yet", "restore": "waiting for KWin",
           "watch_launches": False, "watch_logout": False, "watch_shutdown": False}
+# The panel widget (see changed()): the pending message, the last one sent, a count of
+# changes its icon doesn't show (so the message differs), and the pause it last saw
+widget = {"timer": 0, "sent": None, "rev": 0, "paused": None}
+service = [None]   # our object on the bus, which sends the widget's message
+# What went wrong lately, for the widget: key -> (level, text, fix, monotonic time).
+# Each stays until it's fixed or TROUBLE_FOR seconds after it last happened.
+trouble = {}
+trouble_timer = {"id": 0}
 
 
 def log(*args):
@@ -260,7 +274,7 @@ def exclusions():
     return _exclusions["words"]
 
 
-_rules = {"key": None, "list": []}
+_rules = {"key": None, "list": [], "mistakes": []}
 RULE_SETTINGS = "keep-in-ram, swap-first, swap-after=10m, freeze-after=30s"
 
 
@@ -270,9 +284,10 @@ def duration(text):
     return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)] if m else None
 
 
-def parse_rules(text):
+def parse_rules(text, mistakes=None):
     """rules.txt -> [(word, {setting: value})]. Each line: a word, matched like the
-    never-freeze list against the app's scope name, then its settings."""
+    never-freeze list against the app's scope name, then its settings. Settings it
+    doesn't know are logged, and listed in `mistakes` (for the panel widget)."""
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         words = line.split("#", 1)[0].split()
@@ -290,6 +305,8 @@ def parse_rules(text):
             else:
                 log(f'[warn] {RULES_FILE} line {n}: "{setting}" isn\'t a setting '
                     f"(they are: {RULE_SETTINGS})")
+                if mistakes is not None:
+                    mistakes.append(f'rules.txt line {n}: "{setting}" isn\'t a setting')
         if got:
             out.append((words[0].lower(), got))
     return out
@@ -301,11 +318,15 @@ def rules():
         st = os.stat(RULES_FILE)
         key = (st.st_mtime_ns, st.st_size, st.st_ino)
         if key != _rules["key"]:
+            mistakes = []
             with open(RULES_FILE) as f:
-                _rules["list"] = parse_rules(f.read())
-            _rules["key"] = key
+                _rules["list"] = parse_rules(f.read(), mistakes)
+            _rules.update(key=key, mistakes=mistakes)
+            changed(rev=True)              # (what the widget shows about apps may differ)
     except FileNotFoundError:
-        _rules.update(key=None, list=[])
+        if _rules["key"] is not None:
+            changed(rev=True)
+        _rules.update(key=None, list=[], mistakes=[])
     except OSError:
         pass                           # (unreadable for a moment: keep what we had)
     return _rules["list"]
@@ -394,10 +415,20 @@ def set_frozen(name, on):
             os.write(fd, b"1" if on else b"0")
         finally:
             os.close(fd)
+        if trouble:                    # (a failure earlier: it worked now)
+            clear_trouble(f"freeze:{name}")
+            clear_trouble(f"thaw:{name}")
         return True
     except OSError as e:
         if e.errno != errno.ENOENT:  # ENOENT = app already exited
             log(f"[warn] could not {'freeze' if on else 'thaw'} {name}: {e}")
+            if on:
+                note_trouble(f"freeze:{name}", "warning",
+                             f"Couldn't freeze {app_label(name)}: {e.strerror or e}")
+            else:                      # it may be stuck frozen: the worst there is
+                note_trouble(f"thaw:{name}", "error",
+                             f"Couldn't unfreeze {app_label(name)}: {e.strerror or e}",
+                             "Run: savestate thaw-all")
         return False
 
 
@@ -422,6 +453,7 @@ def unfreeze(name, reason=""):
     stop_reclaim(name)
     set_frozen(name, False)
     del frozen[name]
+    changed()
     log(f"thaw   {name}" + (f"  ({reason})" if reason else ""))
 
 
@@ -506,7 +538,11 @@ def apply(windows, scopes=None):
     global last_windows
     with lock:
         last_windows = windows
-        if os.path.exists(PAUSE_FILE):
+        paused = os.path.exists(PAUSE_FILE)
+        if paused != widget["paused"]:     # (paused or resumed from outside: savestate pause)
+            widget["paused"] = paused
+            changed()
+        if paused:
             if frozen:
                 thaw_ours("paused")
             return
@@ -566,6 +602,7 @@ def apply(windows, scopes=None):
                 schedule_reclaim(name, now, rule_list)
                 watch_bus()
                 watch_memory(SWAP_MIN_FROZEN)
+                changed()
                 log(f"freeze {name}")
         if waiting is not None:
             arm_recheck(waiting)
@@ -604,6 +641,7 @@ def toggle_keep(pid, label=""):
             kept.add(name)
             msg = "Keep running: ON. It keeps going on other desktops (until you close it)."
         log(f"keep   {name}  {'on' if name in kept else 'off'}")
+        changed(rev=True)
         apply(last_windows)
     notify(label, msg)
 
@@ -669,6 +707,7 @@ def start_swaps():
             GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, _reclaim_done)
         if job["pids"]:
             swaps[name] = job
+            changed()
 
 
 def queue_swap(name):
@@ -722,12 +761,14 @@ def _reclaim_done(pid, status, *_):
         if job["pids"]:
             return                     # its other processes are still at it
         del swaps[name]
+        changed()
         state = frozen.get(name)
         err = job["err"]
         if state and state["since"] == job["since"] and err != errno.ENOENT:  # same freeze, app still there
             if err:
-                log(f"[warn] reclaim {name}: "
-                    + (os.strerror(err) if err > 0 else f"stopped by signal {-err}"))
+                why = os.strerror(err) if err > 0 else f"stopped by signal {-err}"
+                log(f"[warn] reclaim {name}: {why}")
+                note_trouble(f"swap:{name}", "warning", f"Couldn't move {app_label(name)} to swap: {why}")
             state["reclaimed"] = True
             log(f"swap   {name}  {mib(job['before'])} -> {mib(cg_read_int(name, 'memory.current'))} in RAM")
         start_swaps()
@@ -803,20 +844,21 @@ def check_memory():
                 if not r.get("keep-in-ram"):
                     movable[name] = r
         if not movable and not swaps:
-            memwatch["low"] = False
+            set_low(False)
             return GLib.SOURCE_REMOVE
         free = meminfo()
         if free is None:
             return GLib.SOURCE_REMOVE
         line = keep_free()
         if free < line and not memwatch["low"]:
-            memwatch["low"] = True
+            set_low(True)
             log(f"low RAM: {gib(free)} free, keeping {gib(line)} free"
                 + (" while a fullscreen window is on screen" if memwatch["game"] else "")
                 + ": moving frozen apps to swap, biggest first")
         elif free >= line + MEM_TOTAL * 0.05:
-            memwatch["low"] = False
+            set_low(False)
         if memwatch["low"]:
+            note_swap_room()
             ready = [n for n, r in movable.items()
                      if r.get("swap-first") or now - frozen[n]["since"] >= SWAP_MIN_FROZEN]
             size = {n: cg_read_int(n, "memory.current") for n in ready}
@@ -830,6 +872,30 @@ def check_memory():
             wait = min(10, max(1, (free - line) / FILL_RATE))
     watch_memory(wait)
     return GLib.SOURCE_REMOVE
+
+
+def set_low(low):
+    if low != memwatch["low"]:
+        memwatch["low"] = low
+        changed()
+
+
+def swap_room():
+    """(swap in all, swap free) in bytes; (0, 0) if unknown."""
+    return meminfo(b"SwapTotal:") or 0, meminfo(b"SwapFree:") or 0
+
+
+def note_swap_room():
+    """RAM is low: is there swap for frozen apps to move to? (for the widget)"""
+    total, free = swap_room()
+    if not total:
+        note_trouble("swap-room", "warning", "There's no swap, so frozen apps can't leave RAM",
+                     "Set up swap (zram, a swap file or partition)")
+    elif free < max(256 << 20, total // 20):
+        note_trouble("swap-room", "warning", f"Swap is almost full ({gib(free)} left), so frozen "
+                     "apps can't leave RAM", "Add more swap, or close apps you don't need")
+    else:
+        clear_trouble("swap-room")
 
 
 def note_game(wins):
@@ -1009,10 +1075,17 @@ def note_crowd(peers):
     that's far more than a desktop needs (BUS_CROWDED). Uses the bus figures the watch
     reads anyway; programs are only looked up when there's a new high."""
     n = len(peers)
-    if n < BUS_CROWDED or n <= bus_peak["n"]:
+    if n < BUS_CROWDED:
+        return
+    if n <= bus_peak["n"]:             # still crowded: still worth showing
+        if "bus" in trouble:
+            note_trouble("bus", *trouble["bus"][:3])
         return
     top = top_holders(peers)
     bus_peak.update(n=n, at=time.time(), top=top)
+    note_trouble("bus", "warning", f"The message bus has {n} connections, far more than a "
+                 "desktop needs (most: " + ", ".join(f"{prog} {c}" for prog, c in top) + ")",
+                 "A program holding hundreds of them is leaking them: restart it")
     if n >= bus_peak["logged"] + 100:            # in the log at 300, 400, 500...
         bus_peak["logged"] = n - n % 100
         log(f"message bus: {n} connections, far more than a desktop needs (most: "
@@ -1629,9 +1702,10 @@ def launch_missing_floorp():
             log(f"[warn] couldn't open {floorp_label(n)}: {e}")
 
 
-def spawn_detached(argv, env):
+def spawn_detached(argv, env, on_exit=None):
     """Start a program in its own session with no input or output, and have GLib collect
-    its exit status whenever it ends (no zombie left behind for the rest of the login)."""
+    its exit status whenever it ends (no zombie left behind for the rest of the login),
+    then call on_exit(pid, status) if given."""
     try:
         pid = os.posix_spawnp(argv[0], argv, env, setsid=True,
                               setsigdef=(signal.SIGPIPE, signal.SIGXFSZ),   # as Python set them
@@ -1640,9 +1714,17 @@ def spawn_detached(argv, env):
                                             (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)])
     except NotImplementedError:        # a Python built without setsid there: the long way
         import subprocess
-        return subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True).pid
-    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, lambda *_: None)
+        p = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        if on_exit is None:
+            return p.pid               # (subprocess collects it itself)
+
+        def ended(pid, status, *_):
+            p.returncode = os.waitstatus_to_exitcode(status)   # (GLib collected it, not subprocess)
+            on_exit(pid, status)
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, p.pid, ended)
+        return p.pid
+    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, on_exit or (lambda *_: None))
     return pid
 
 
@@ -1650,6 +1732,7 @@ def session_ending(on, why=""):
     """KDE is saving/closing the session or the machine is shutting down:
     unfreeze everything so apps can save their state and close properly."""
     with lock:
+        changed()
         if on:
             first = time.monotonic() >= ending["until"]
             ending["until"] = time.monotonic() + ENDING_HOLD
@@ -1728,6 +1811,7 @@ def note_script_version(wins, level=None):
         status = "OLD: run 'savestate start' or log out and in"
     if status != report["kwin_script"]:
         report["kwin_script"] = status
+        changed()
         if status != "current":
             log("[warn] KWin is running an older Desktop Save States script: "
                 + ("desktops can't be remembered" if status.startswith("OLD") else
@@ -1840,40 +1924,226 @@ def desktop_entry(app):
 
 
 def overview():
-    """For the panel widget (JSON): frozen apps and apps kept running, with their memory,
-    and how swapping stands. Only runs while the widget is open."""
+    """Everything the panel widget's details show (JSON): RAM and swap, what's wrong,
+    and every app whose windows are all on other desktops: frozen, or why not. Only
+    asked for while you're looking at them."""
     with lock:
         now = time.monotonic()
         rule_list = rules()
-        seen = {}                      # scope -> (window class, [desktops])
-        for w in last_windows:
-            name = last_scopes.get(w[0])
-            if name and w[5] and (name in frozen or name in kept):
-                cls, desks = seen.setdefault(name, (w[3], []))
-                if w[2] and w[2] not in desks:
-                    desks.append(w[2])
+        excl = exclusions()
+        paused = os.path.exists(PAUSE_FILE)
+        ending_now = now < ending["until"]
+        seen = {}          # scope -> [window class, [desktops], on this desktop, has a main window]
+        for pid, vis, desks, cls, _cap, main, *_ in last_windows:
+            name = last_scopes.get(pid)
+            if not name:
+                continue
+            e = seen.setdefault(name, ["", [], False, False])
+            e[2] = e[2] or vis
+            if main:
+                e[3] = True
+                e[0] = e[0] or cls
+                if desks and desks not in e[1]:
+                    e[1].append(desks)
         apps = []
-        for name in set(frozen) | set(kept):
+        frozen_ram = frozen_swap = 0
+        for name in set(frozen) | {n for n, e in seen.items() if e[3] and not e[2]}:
             state = frozen.get(name)
-            cls, desks = seen.get(name, ("", []))
+            cls, desks = seen.get(name, ["", []])[:2]
             aid = app_id(name) or name
             entry = desktop_entry(aid) or (desktop_entry(cls) if cls else None) \
                 or (cls or aid, cls or aid)
+            ram, swap = cg_read_int(name, "memory.current"), cg_read_int(name, "memory.swap.current")
+            if state is not None:
+                st, why = ("swapping" if name in swaps else "swapped" if state["reclaimed"]
+                           else "frozen"), ""
+                frozen_ram += ram
+                frozen_swap += swap
+            else:
+                st, why = why_running(name, excl, rule_list, paused, ending_now, now)
             apps.append({
                 "scope": name, "id": aid, "name": entry[0], "icon": entry[1],
-                "desktop": ", ".join(desks),
-                "state": ("running" if state is None else "swapping" if name in swaps
-                          else "swapped" if state["reclaimed"] else "frozen"),
+                "desktop": ", ".join(desks), "state": st, "why": why,
                 "frozen_s": int(now - state["since"]) if state else 0,
                 "kept": name in kept, "keep_in_ram": bool(app_rules(name, rule_list).get("keep-in-ram")),
-                "ram": cg_read_int(name, "memory.current"),
-                "swap": cg_read_int(name, "memory.swap.current")})
-        apps.sort(key=lambda a: (a["state"] == "running", -(a["ram"] + a["swap"]), a["name"].lower()))
+                "ram": ram, "swap": swap})
+        apps.sort(key=lambda a: (not FROZEN_STATES.get(a["state"]), -(a["ram"] + a["swap"])
+                                 if FROZEN_STATES.get(a["state"]) else 0, a["name"].lower()))
+        left = int(restore["until"] - now)
+        note = ("Your session is ending: nothing is frozen, so apps can save and close" if ending_now
+                else f"Putting reopened windows back on their desktops ({left} s left)" if left > 0
+                else "")
+        swap_total, swap_free = swap_room()
         return json.dumps({
-            "version": VERSION, "paused": os.path.exists(PAUSE_FILE), "swap_when": SWAP_WHEN,
+            "version": VERSION, "paused": paused, "note": note, "swap_when": SWAP_WHEN,
             "swap_text": swap_text(), "free": meminfo() or 0, "total": MEM_TOTAL,
-            "keep_free": keep_free() if SWAP_WHEN == "low-ram" else 0,
-            "game": memwatch["game"], "low": memwatch["low"], "apps": apps})
+            "keep_free": int(keep_free()) if SWAP_WHEN == "low-ram" else 0,
+            "game": memwatch["game"], "low": memwatch["low"],
+            "swap_total": swap_total, "swap_free": swap_free,
+            "frozen_ram": frozen_ram, "frozen_swap": frozen_swap,
+            "problems": problems(), "apps": apps})
+
+
+FROZEN_STATES = {"frozen": 1, "swapping": 1, "swapped": 1}
+
+
+def why_running(name, excl, rule_list, paused, ending_now, now):
+    """(state, reason) of an app on other desktops that isn't frozen, for the widget."""
+    hit = next((x for x in excl if x in name.lower()), None)
+    if hit:
+        return "never", f'On your never-freeze list ("{hit}")'
+    if name in kept:
+        return "kept", "You chose to keep it running"
+    if name in protected:
+        return "never", "A piece of your desktop runs inside it"
+    if paused:
+        return "paused", "Freezing is paused"
+    if ending_now:
+        return "paused", "Your session is ending"
+    if grace.get(app_id(name), 0) > now:
+        return "awake", "Opened again: awake for a few seconds"
+    if name in pending:
+        left = app_rules(name, rule_list).get("freeze-after", FREEZE_DELAY) - (now - pending[name])
+        return "freezing", ("Freezes in a moment" if left < 5 else
+                            f"Freezes in {span(max(0, left))} (your rule)")
+    return "running", ""
+
+
+# ---------------------------------------------------------------------------
+# The panel widget: what its icon shows, sent when that changes (nothing polls),
+# and what's gone wrong
+# ---------------------------------------------------------------------------
+
+def changed(rev=False):
+    """Something the panel widget shows changed: tell it, once, WIDGET_DELAY ms from
+    now. rev: a change its icon doesn't show (an app kept running, a rule), which its
+    list of apps still needs."""
+    if rev:
+        widget["rev"] += 1
+    if not widget["timer"]:
+        widget["timer"] = GLib.timeout_add(WIDGET_DELAY, _send_changed)
+
+
+def _send_changed():
+    widget["timer"] = 0
+    news = summary()
+    if news != widget["sent"] and service[0] is not None:
+        widget["sent"] = news
+        try:
+            service[0].Changed(news)
+        except Exception as e:         # (never at the service's expense)
+            log(f"[warn] couldn't tell the panel widget: {e!r}")
+    return GLib.SOURCE_REMOVE
+
+
+def summary():
+    """What the widget's icon shows (JSON): paused or not, how many apps are frozen and
+    in swap, whether RAM is low or the session ending, and the worst problem."""
+    with lock:
+        probs = problems()
+        return json.dumps({
+            "paused": os.path.exists(PAUSE_FILE), "frozen": len(frozen),
+            "swapped": sum(1 for st in frozen.values() if st["reclaimed"]),
+            "moving": len(swaps), "low": memwatch["low"],
+            "ending": time.monotonic() < ending["until"],
+            "problem": probs[0]["level"] if probs else "", "problems": len(probs),
+            "rev": widget["rev"]}, sort_keys=True)
+
+
+def problems():
+    """What's wrong now, worst first, for the widget: [{"level", "text", "fix"}]."""
+    now = time.monotonic()
+    out = [{"level": level, "text": text, "fix": fix}
+           for level, text, fix, at in trouble.values() if now - at <= TROUBLE_FOR]
+    script = report["kwin_script"]
+    if script.startswith(("OLD", "from before")):
+        out.append({"level": "warning", "text": "KWin is running an older copy of its part, so "
+                    + ("desktops can't be remembered" if script.startswith("OLD")
+                       else "games going fullscreen aren't noticed"),
+                    "fix": "Run: savestate start (or log out and back in)"})
+    missed = [what for what, ok in (("you log out", report["watch_logout"]),
+                                    ("the computer shuts down", report["watch_shutdown"])) if not ok]
+    if missed:
+        out.append({"level": "warning", "text": "Can't tell when " + " or ".join(missed)
+                    + ", so frozen apps might not get to save first",
+                    "fix": "Restart it: savestate start"})
+    if not report["watch_launches"]:
+        out.append({"level": "warning", "text": "Can't see apps being opened, so opening a "
+                    "frozen app again won't wake it", "fix": "Restart it: savestate start"})
+    out += [{"level": "warning", "text": m, "fix": "Fix it with: savestate rules"}
+            for m in _rules["mistakes"]]
+    out.sort(key=lambda p: p["level"] != "error")
+    return out
+
+
+def note_trouble(key, level, text, fix=""):
+    """Something went wrong that the widget shows, until it's fixed (clear_trouble) or
+    TROUBLE_FOR seconds after it last happened."""
+    old = trouble.get(key)
+    trouble[key] = (level, text, fix, time.monotonic())
+    if old is None or old[:3] != (level, text, fix):
+        changed()
+    if not trouble_timer["id"]:
+        trouble_timer["id"] = GLib.timeout_add_seconds(TROUBLE_FOR + 1, _expire_trouble)
+
+
+def clear_trouble(key):
+    if trouble.pop(key, None) is not None:
+        changed()
+
+
+def _expire_trouble():
+    now = time.monotonic()
+    for key in [k for k, t in trouble.items() if now - t[3] > TROUBLE_FOR]:
+        del trouble[key]
+        changed()
+    trouble_timer["id"] = 0
+    if trouble:
+        due = min(t[3] for t in trouble.values()) + TROUBLE_FOR - now
+        trouble_timer["id"] = GLib.timeout_add_seconds(max(1, int(due) + 1), _expire_trouble)
+    return GLib.SOURCE_REMOVE
+
+
+def app_label(name):
+    """An app's name as you know it (from its menu entry), by its scope name."""
+    aid = app_id(name)
+    entry = desktop_entry(aid) if aid else None
+    return entry[0] if entry else (aid or name)
+
+
+def set_paused(on):
+    """Pause (unfreeze everything, freeze nothing) or resume, like savestate pause/resume
+    (which may have made or removed the file already)."""
+    if on != os.path.exists(PAUSE_FILE):
+        try:
+            if on:
+                os.makedirs(CONF_DIR, exist_ok=True)
+                with open(PAUSE_FILE, "a"):
+                    pass
+            else:
+                os.unlink(PAUSE_FILE)
+        except OSError as e:
+            log(f"[warn] couldn't {'pause' if on else 'resume'}: {e}")
+            note_trouble("pause", "error", f"Couldn't {'pause' if on else 'resume'}: {e.strerror or e}")
+            return
+        clear_trouble("pause")
+        log("paused: nothing is frozen until you resume" if on else "resumed")
+    with lock:
+        apply(last_windows)            # paused: thaws everything; resumed: freezes again
+
+
+def keep_in_ram(app, on):
+    """Add or remove an app's keep-in-ram rule (by app id), as savestate rule does."""
+    word = str(app).lower()
+    if not re.fullmatch(r"[a-z0-9._@+-]+", word):
+        return
+    try:
+        spawn_detached([CLI, "rule", "add" if on else "remove", word, "keep-in-ram"],
+                       dict(os.environ), on_exit=lambda *_: changed(rev=True))
+        log(f"rule   {word} keep-in-ram {'on' if on else 'off'}")
+    except OSError as e:
+        log(f"[warn] couldn't change {RULES_FILE}: {e}")
+        note_trouble("rules", "error", f"Couldn't change rules.txt: {e.strerror or e}")
 
 
 class SaveState(dbus.service.Object):
@@ -1951,7 +2221,27 @@ class SaveState(dbus.service.Object):
         with lock:
             (kept.add if on else kept.discard)(name)
             log(f"keep   {name}  {'on' if on else 'off'}")
+            changed(rev=True)
             apply(last_windows)
+
+    @dbus.service.method(BUS_NAME, in_signature="sb")
+    def KeepInRam(self, app, on):
+        """Keep an app's memory in RAM (its keep-in-ram rule), or not, by app id."""
+        keep_in_ram(app, bool(on))
+
+    @dbus.service.method(BUS_NAME, out_signature="s")
+    def Summary(self):
+        return summary()
+
+    @dbus.service.method(BUS_NAME, in_signature="b", out_signature="s")
+    def SetPaused(self, on):
+        """Pause or resume (like savestate pause/resume); returns the new Summary."""
+        set_paused(bool(on))
+        return summary()
+
+    @dbus.service.signal(BUS_NAME, signature="s")
+    def Changed(self, news):
+        """What the panel widget's icon shows changed: news is the new Summary."""
 
     @dbus.service.method(BUS_NAME, out_signature="s")
     def SwapStatus(self):
@@ -2000,7 +2290,7 @@ def main():
     bus = session_bus = dbus.SessionBus()
     give_bus_room()                # first: a busy session can fill the bus at any time
     name = dbus.service.BusName(BUS_NAME, bus, do_not_queue=True)  # noqa: F841
-    SaveState(bus, OBJ_PATH)
+    service[0] = SaveState(bus, OBJ_PATH)
     try:  # hear about every app launch from the systemd user manager
         if not bus.name_has_owner("org.freedesktop.systemd1"):   # (don't wait 25 s for it)
             raise dbus.DBusException("the systemd user manager isn't on the session bus")

@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-07" "desktop\-savestate 1.3.3" "User Commands"
+.TH SAVESTATE 1 "2026-12-11" "desktop\-savestate 1.4.0" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -76,10 +76,11 @@ Show which desktop each open window will go back to after a restart (see
 .TP
 .B savestate pause
 Unfreeze everything and stop freezing until \fBsavestate resume\fR. Useful for a gaming
-or hosting session. Survives logout.
+or hosting session. Survives logout. Clicking the panel widget does the same.
 .TP
 .B savestate resume
-Turn freezing back on. Takes effect the next time you switch desktops.
+Turn freezing back on: apps whose windows are all on other desktops freeze again right
+away.
 .TP
 .B savestate thaw\-all
 Emergency button: unfreeze every app immediately, even if the service is not running.
@@ -99,7 +100,7 @@ Edit the rules for single apps (see \fBAPP RULES\fR). They apply as soon as you 
 Add or remove one setting for one app in the rules file without opening an editor, e.g.
 \fBsavestate rule add code keep\-in\-ram\fR. Adding replaces a setting of the same kind
 for that app; removing needs only the kind (\fBswap\-after\fR, not \fBswap\-after=10m\fR).
-The panel widget uses this.
+The panel widget's \(lqKeep in RAM\(rq button uses this.
 .TP
 .B savestate settings
 Edit the settings (see \fBSETTINGS\fR); the service restarts when you save.
@@ -198,14 +199,33 @@ Unknown settings are named in \fBsavestate log\fR. Apps on the never\-freeze lis
 never frozen, whatever their rules say.
 .SH PANEL WIDGET
 Right\-click your panel, choose \fBAdd Widgets\fR, and search for \fBDesktop Save States\fR.
-It lists the frozen apps, biggest first, with their desktop, how long they've been frozen,
-and their memory in RAM and in swap, plus how much RAM is free. Per app, one button keeps
-it running until it closes (like Meta+K) and one keeps it in RAM (a \fBkeep\-in\-ram\fR
-rule). The switch at the top turns freezing off and on (\fBsavestate pause\fR and
-\fBresume\fR); middle\-clicking the icon does the same. It costs nothing while closed: the
-service is asked when Plasma starts, when you hover over the icon, and every 2 seconds
-while it's open (every 10 on the desktop). If it isn't listed yet, log out and back in
-once.
+It's an ice cube while apps on other desktops freeze, and a drop of water while freezing
+is paused. Click it to pause (everything unfreezes at once) or to start freezing again,
+like \fBsavestate pause\fR and \fBresume\fR. It's grey while Desktop Save States is turned
+off (\fBsavestate off\fR) or not running; when it's just not running, a click starts it.
+A badge in its corner means something is wrong.
+.PP
+Hover over it for its details, which you can move into and use:
+.IP \(bu 2
+whether it's freezing, and anything that's wrong, with what to do about it;
+.IP \(bu 2
+RAM and swap as bars with percentages, how much of each frozen apps hold, and the line
+past which frozen apps move to swap;
+.IP \(bu 2
+every app whose windows are all on other desktops: frozen for how long, moving to swap or
+in swap (and how much of it), or why it isn't frozen (kept running, on the never\-freeze
+list, freezing paused, about to freeze). Point at an app for its buttons: keep it running
+until it closes (like Meta+K) and keep it in RAM (a \fBkeep\-in\-ram\fR rule).
+.PP
+Middle\-click the icon, or choose \fBShow details\fR from its menu, to keep the details
+open. On the desktop instead of a panel they're shown all the time.
+.PP
+It costs nothing while you don't look at it: it starts no programs and asks nothing. The
+service sends it a short message when what the icon shows changes; the details are asked
+for when they open, then every 2 seconds while they're open (every 15 on the desktop).
+After an update it changes once Plasma restarts (log out and back in, or
+\fBsystemctl \-\-user restart plasma\-plasmashell\fR). If it isn't listed yet, log out and
+back in once.
 .SH KEYBOARD SHORTCUT
 .TP
 .B Meta+K

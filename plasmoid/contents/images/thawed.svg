@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<!-- Desktop Save States widget: paused (thawed) -->
+  <defs>
+    <linearGradient id="drop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d4f6ff"/>
+      <stop offset="0.55" stop-color="#86ccff"/>
+      <stop offset="1" stop-color="#4a95ff"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="32" cy="58.6" rx="18" ry="3.4" fill="#4a95ff" fill-opacity="0.4"/>
+  <path d="M32 4 C32 4 13 26 13 39 A19 19 0 0 0 51 39 C51 26 32 4 32 4 Z" fill="url(#drop)" stroke="#1d58c4" stroke-opacity="0.6" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M20.5 34 Q21.5 25.5 28 18.5" fill="none" stroke="#ffffff" stroke-opacity="0.8" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M27 31 L27 49 Q27 51 29 50 L41.5 41.5 Q43 40 41.5 38.5 L29 30 Q27 29 27 31 Z" fill="#0f3a9e"/>
+</svg>

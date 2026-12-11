@@ -187,6 +187,35 @@ ok 'call Overview | grep -q "\"state\": \"swapped\""' "Overview: the app shows a
 stop_service
 rm $HOME/.config/desktop-savestate/rules.txt
 
+# 18. The panel widget: the service tells it when what its icon shows changes (nothing
+#     polls it), pauses and resumes when it's clicked, and keeps an app in RAM
+"$PY" -u -c '
+import dbus, dbus.mainloop.glib
+from gi.repository import GLib
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+dbus.SessionBus().add_signal_receiver(lambda s: print(s, flush=True), signal_name="Changed",
+                                      dbus_interface="local.savestate", path="/local/savestate")
+GLib.MainLoop().run()' > $T/changed 2>&1 & LISTEN=$!
+export SAVESTATE_CLI=$T/savestate; start_service; unset SAVESTATE_CLI
+upd '{"script":3,"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","x","normal",false,["d2"],"{k}"]]}'
+sleep 1
+ok 'grep -q "\"frozen\": 1" $T/changed' "an app froze: the widget is told"
+n=$(wc -l < $T/changed)
+ok 'call SetPaused boolean:true | grep -q "\"paused\": true"' "SetPaused: the reply says it's paused"
+ok '[ "$(cat $S/app-code-2.scope/cgroup.freeze)" = 0 ] && [ -e $HOME/.config/desktop-savestate/paused ]' \
+   "  everything unfrozen at once"
+sleep 0.5
+ok 'tail -n +$((n + 1)) $T/changed | grep -q "\"paused\": true"' "  and the widget is told"
+call SetPaused boolean:false > /dev/null; sleep 1
+ok '[ "$(cat $S/app-code-2.scope/cgroup.freeze)" = 1 ] && [ ! -e $HOME/.config/desktop-savestate/paused ]' \
+   "resumed: the hidden app freezes again right away (no desktop switch needed)"
+ok 'call Summary | grep -q "\"frozen\": 1"' "Summary answers"
+call KeepInRam string:code-2 boolean:true > /dev/null; sleep 1
+ok 'grep -q "^code-2 keep-in-ram" $HOME/.config/desktop-savestate/rules.txt' "KeepInRam: the rule is in rules.txt"
+ok 'call Overview | grep -q "\"keep_in_ram\": true"' "  and Overview shows it"
+stop_service; kill $LISTEN 2>/dev/null; wait $LISTEN 2>/dev/null
+rm -f $HOME/.config/desktop-savestate/rules.txt
+
 # 17. Turned off ('savestate off'): the real service won't start, exits cleanly (so
 # systemd doesn't restart it), touching nothing
 touch $HOME/.config/desktop-savestate/off
