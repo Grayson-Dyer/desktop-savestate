@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-11" "desktop\-savestate 1.5.0" "User Commands"
+.TH SAVESTATE 1 "2026-12-11" "desktop\-savestate 1.5.1" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -299,7 +299,10 @@ From then on the copies are independent (a bookmark added on Desktop 3 stays the
 Sync is on).
 .IP \(bu 2
 Your normal Floorp icon, and links clicked in other apps, open the Floorp of the desktop
-you are on.
+you are on. If Floorp is your default browser, links go to its menu entry, which goes
+through the launcher; the setup, \fBsavestate start\fR and updates point them back there
+if they go to Floorp directly (as Floorp's own \(lqMake default\(rq did before 1.5.1).
+Links set to open in another browser are left alone.
 .IP \(bu 2
 Making copies needs Floorp completely closed (\fBsavestate pause\fR, then quit Floorp with
 Ctrl+Shift+Q). Run it again after adding desktops; existing copies are never touched.
@@ -629,6 +632,11 @@ Plasma restarted the Floorp copies without their profiles. \fBsavestate doctor\f
 it on the \(lqFloorp at login\(rq line; \fBsavestate start\fR fixes the setting. Close
 the extra windows before you next log out, or Floorp reopens them as part of Desktop 1's
 session.
+.TP
+Links clicked in other apps open in Desktop 1's Floorp
+They go to a menu entry that starts Floorp directly, so Floorp opens its default
+profile. \fBsavestate doctor\fR shows where they go on its \(lqLinks\(rq line;
+\fBsavestate start\fR points them back through the launcher.
 .TP
 Voices cut out, audio sounds robotic, or people drop from a game you host
 Run \fBsavestate trace\fR during a session where it happens, press Enter each time it

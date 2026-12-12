@@ -54,6 +54,14 @@ post_upgrade() {
   done
   _kwin
   echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."
+  if [ "$(vercmp "$2" 1.5.1)" -lt 0 ]; then
+    cat <<'MSG'
+==> 1.5.1, with per-desktop Floorp: links clicked in other apps open in the Floorp of the
+==>   desktop you're on again. If Floorp had been made the default browser from Floorp
+==>   itself, they all went to Desktop 1's. Restart Floorp once so it knows it's the
+==>   default through Desktop Save States ('savestate doctor' shows it on its Links line).
+MSG
+  fi
   if [ "$(vercmp "$2" 1.5.0)" -lt 0 ]; then
     cat <<'MSG'
 ==> New in 1.5: private desktops. 'savestate private on' keeps the desktop you're on

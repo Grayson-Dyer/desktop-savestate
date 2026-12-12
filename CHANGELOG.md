@@ -6,6 +6,24 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-11
+
+### Fixed
+- With per-desktop Floorp, links clicked in other apps (Vesktop, Steam...) could all open
+  in Desktop 1's Floorp, whatever desktop you were on. Making Floorp the default browser
+  from Floorp itself (its "Make default" button or startup question) makes a menu entry of
+  its own that starts Floorp without the launcher, so links got Floorp's default profile.
+  Floorp now knows the launcher started it: it counts as the default browser through
+  Desktop Save States' menu entry, stops asking to be made the default, and its "Make
+  default" button picks that entry. `savestate floorp-setup`, `savestate start` and
+  updates point links that go to Floorp without the launcher back through it, and tidy up
+  KDE's browser setting if it still names the old install's `savestate-floorp.desktop`.
+  Links set to open in another browser are left alone.
+
+### Added
+- `savestate doctor` has a "Links" line: whether links from other apps open in the
+  Floorp of the desktop you're on.
+
 ## [1.5.0] - 2026-12-11
 
 ### Added
@@ -411,7 +429,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.1
 [1.5.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.4.0
 [1.3.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.3

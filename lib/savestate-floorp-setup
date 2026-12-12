@@ -4,8 +4,9 @@ savestate-floorp-setup: give every virtual desktop its own copy of your Floorp.
 
   savestate floorp-setup   copy your current Floorp profile for Desktops 2..N
   savestate floorp-undo    go back to one shared Floorp (copies are kept on disk)
-  (--relink: only rewrite the Floorp menu entries and Plasma's Ignored applications;
-   used by "savestate start", "savestate migrate" and package updates)
+  (--relink: only rewrite the Floorp menu entries, send links through them and set
+   Plasma's Ignored applications; used by "savestate start", "savestate migrate" and
+   package updates. --check-links: say where links go, for "savestate doctor")
 
 Desktop 1 keeps your original profile. Desktops 2..N get exact copies (tabs,
 extensions, settings, saved passwords, cookies) made from one snapshot. Only the
@@ -305,6 +306,217 @@ def override_launchers():
     return done
 
 
+# Links from other apps (Vesktop, Steam...) open in the default app for these types;
+# KDE's own apps ask KDE's browser setting first.
+LINK_TYPES = ("x-scheme-handler/https", "x-scheme-handler/http", "text/html",
+              "application/xhtml+xml")
+CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+
+
+def mimeapps_lists():
+    """Every mimeapps.list, in the order KDE and GLib read them (yours first)."""
+    data = [os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")]
+    data += (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    dirs = [CONFIG_HOME] + (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":")
+    dirs += [os.path.join(d, "applications") for d in data if d]
+    return [os.path.join(d, n) for d in dirs if d for n in ("kde-mimeapps.list", "mimeapps.list")]
+
+
+def read_defaults(path):
+    """{type: [menu entries]} from a mimeapps.list's [Default Applications]."""
+    found, section = {}, None
+    try:
+        with open(path, encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln.startswith("["):
+                    section = ln
+                elif section == "[Default Applications]" and "=" in ln and not ln.startswith("#"):
+                    key, val = ln.split("=", 1)
+                    found.setdefault(key.strip(), [e.strip() for e in val.split(";") if e.strip()])
+    except (OSError, UnicodeDecodeError):
+        pass
+    return found
+
+
+def entry_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError, TypeError):
+        return ""
+
+
+def entry_file(entry):
+    """Where the menu entry with this name is (yours shadow the system's), or None."""
+    data = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    for d in dict.fromkeys([APPS] + DESKTOP_DIRS + [os.path.join(d, "applications") for d in data if d]):
+        if os.path.isfile(os.path.join(d, entry)):
+            return os.path.join(d, entry)
+    return None
+
+
+def entry_name(entry):
+    for ln in entry_text(entry_file(entry)).splitlines():
+        if ln.startswith("Name="):
+            return ln[5:].strip()
+    return entry
+
+
+def ours(entry):
+    """One of the Floorp menu entries we pointed at the launcher?"""
+    return MARK in entry_text(os.path.join(APPS, entry))
+
+
+def floorpish(entry):
+    """A menu entry that opens Floorp, or the name of one that's gone."""
+    return "floorp" in entry.lower() or any(
+        ln.startswith("Exec=") and "floorp" in ln.lower() for ln in entry_text(entry_file(entry)).splitlines())
+
+
+def link_default(mime):
+    """The menu entry that opens this type, as KDE and GLib pick it (the first one named in
+    a [Default Applications] that exists), the list naming it, and all named [(entry, list)]."""
+    named = []
+    for path in mimeapps_lists():
+        for entry in read_defaults(path).get(mime, []):
+            named.append((entry, path))
+            if entry_file(entry):
+                return entry, path, named
+    return None, None, named
+
+
+def kde_browser():
+    """KDE's browser setting (System Settings > Default Applications): a menu entry,
+    a command after '!', or empty (then KDE uses the default app for links)."""
+    if not shutil.which("kreadconfig6"):
+        return ""
+    return subprocess.run(["kreadconfig6", "--file", "kdeglobals", "--group", "General", "--key",
+                           "BrowserApplication"], capture_output=True, text=True).stdout.strip()
+
+
+def link_problems():
+    """What sends links to Floorp without the launcher (so to Desktop 1's profile, the one
+    plain Floorp opens): [(type or "BrowserApplication", value, the list it's in, whether
+    that entry is gone)]. Floorp's own "Make default" button makes an entry of its own
+    that skips the launcher, and the old home-folder install left KDE's browser setting
+    naming an entry that's gone (then KDE uses the default for links instead)."""
+    bad = []
+    for mime in LINK_TYPES:
+        entry, path, named = link_default(mime)
+        if entry is None and named:          # only entries that are gone: the first one counts
+            entry, path = named[0]
+        if entry and not ours(entry) and floorpish(entry):
+            bad.append((mime, entry, path, entry_file(entry) is None))
+    val = kde_browser()
+    if val.startswith("!"):                  # a command
+        if "floorp" in val.lower() and LAUNCH not in val:
+            bad.append(("BrowserApplication", val, None, False))
+    elif val:
+        entry = val if val.endswith(".desktop") else val + ".desktop"
+        if not ours(entry) and floorpish(entry):
+            bad.append(("BrowserApplication", val, None, entry_file(entry) is None))
+    return bad
+
+
+def set_defaults(path, mimes, entry):
+    """Make `entry` the default for these types in this mimeapps.list, keeping the rest."""
+    path = os.path.realpath(path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    head = "[Default Applications]"
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == head), None)
+    if start is None:
+        lines += ([""] if lines and lines[-1].strip() else []) + [head]
+        start = len(lines) - 1
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    body, todo = [], list(mimes)
+    for ln in lines[start + 1:end]:
+        key = ln.split("=", 1)[0].strip() if "=" in ln and not ln.lstrip().startswith("#") else None
+        if key in mimes:
+            if key in todo:                    # (a second line for the same type goes)
+                body.append(f"{key}={entry}")
+                todo.remove(key)
+            continue
+        body.append(ln)
+    last = max((i for i, ln in enumerate(body) if ln.strip()), default=-1)
+    body[last + 1:last + 1] = [f"{key}={entry}" for key in todo]
+    lines[start + 1:end] = body
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".savestate-new", "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(path + ".savestate-new", path)
+
+
+def route_links(entries):
+    """Send links from other apps through the launcher where they go to Floorp without it.
+    Links that go to another browser are your choice and stay as they are."""
+    web = [e for e in entries if "x-scheme-handler/https" in entry_text(os.path.join(APPS, e))] or entries
+    target = "floorp.desktop" if "floorp.desktop" in web else (sorted(web) or [None])[0]
+    if not target:
+        return
+    bad = link_problems()
+    kde_list = os.path.join(CONFIG_HOME, "kde-mimeapps.list")   # read before mimeapps.list
+    lists = {}
+    for what, _, path, _ in bad:
+        if what != "BrowserApplication":
+            lists.setdefault(kde_list if path == kde_list else os.path.join(CONFIG_HOME, "mimeapps.list"),
+                             []).append(what)
+    for path, mimes in lists.items():
+        set_defaults(path, mimes, target)
+    if lists:
+        refresh_menus()
+    if any(what == "BrowserApplication" for what, *_ in bad):
+        if shutil.which("kwriteconfig6"):
+            subprocess.run(["kwriteconfig6", "--file", "kdeglobals", "--group", "General", "--key",
+                            "BrowserApplication", target], capture_output=True)
+        else:
+            say(f"! Set System Settings > Default Applications > Web browser to Floorp ({target})")
+    if bad:
+        def names(gone):
+            vals = list(dict.fromkeys(val for _, val, _, g in bad if g == gone))
+            return " and ".join([", ".join(vals[:-1]), vals[-1]] if len(vals) > 1 else vals)
+        if names(False):
+            ok(f"Links from other apps open in the desktop you're on again ({names(False)} "
+               "started Floorp without the launcher, so they opened Desktop 1's Floorp)")
+        if names(True):
+            ok(f"Your link settings named {names(True)}, which is gone: now {target}")
+        return
+    entry = link_default("x-scheme-handler/https")[0]
+    if entry and ours(entry):
+        ok("Links from other apps open in the Floorp of the desktop you're on")
+    elif entry:
+        say(f"  Links from other apps open in {entry_name(entry)}, your default browser, "
+            "not in a desktop's Floorp")
+
+
+def check_links():
+    """For 'savestate doctor': where links from other apps go. Exit status 0: through the
+    launcher; 1: to Floorp without it; 2: to another browser, or none is chosen."""
+    # (KDE's browser setting naming an entry that's gone only means KDE uses the default)
+    bad = sorted((b for b in link_problems() if not (b[0] == "BrowserApplication" and b[3])),
+                 key=lambda b: b[3])         # (the sure ones first)
+    if bad:
+        what, val, _, gone = bad[0]
+        if gone:
+            say(f"may open Desktop 1's Floorp (set to {val}, which is gone): run savestate start")
+        else:
+            who = f"KDE's browser setting, {val}," if what == "BrowserApplication" else val
+            say(f"open Desktop 1's Floorp, whatever desktop you're on ({who} starts Floorp "
+                "without the launcher): run savestate start")
+        sys.exit(1)
+    entry = link_default("x-scheme-handler/https")[0]
+    if entry and ours(entry):
+        say("open in the Floorp of the desktop you're on")
+        sys.exit(0)
+    say(f"open in {entry_name(entry)}, your default browser, not in a desktop's Floorp" if entry
+        else "no default browser chosen (System Settings > Default Applications)")
+    sys.exit(2)
+
+
 def setup():
     root = find_root()
     main_name, main_dir = main_profile(root)
@@ -374,6 +586,7 @@ def setup():
     launchers = override_launchers()
     if launchers:
         ok(f"Floorp icon now opens the current desktop's Floorp ({', '.join(launchers)})")
+        route_links(launchers)
     else:
         say("! Couldn't find Floorp's menu entry; launch it with: savestate-floorp")
     plasma_ignore_floorp(True)
@@ -429,6 +642,7 @@ def relink():
         die("Per-desktop Floorp isn't set up. Run: savestate floorp-setup")
     launchers = override_launchers()
     ok(f"Floorp menu entries point at the per-desktop launcher ({', '.join(launchers) or 'none found'})")
+    route_links(launchers)
     plasma_ignore_floorp(True)
 
 
@@ -468,4 +682,4 @@ def undo():
 
 if __name__ == "__main__":
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
-    {"--undo": undo, "--relink": relink}.get(arg, setup)()
+    {"--undo": undo, "--relink": relink, "--check-links": check_links}.get(arg, setup)()

@@ -1,6 +1,6 @@
 pkgbase = desktop-savestate
 	pkgdesc = Freeze apps on KDE Plasma virtual desktops you aren't using; resume them exactly where they were
-	pkgver = 1.5.0
+	pkgver = 1.5.1
 	pkgrel = 1
 	url = https://github.com/Grayson-Dyer/desktop-savestate
 	install = desktop-savestate.install
@@ -15,6 +15,6 @@ pkgbase = desktop-savestate
 	optdepends = floorp: one browser copy per desktop (savestate floorp-setup)
 	optdepends = kservice: refresh the app menu after Floorp setup (kbuildsycoca6)
 	optdepends = xdg-utils: only for "savestate migrate" from the old script install
-	optdepends = kconfig: only for "savestate migrate" from the old script install
+	optdepends = kconfig: Floorp setup (Plasma and default-browser settings), "savestate migrate"
 
 pkgname = desktop-savestate

@@ -167,6 +167,21 @@ at logout; at login Desktop Save States reopens each desktop's Floorp itself, De
 included. `savestate doctor` shows this on its "Floorp at login" line. Close any extra
 windows left from before, or Floorp reopens them as part of Desktop 1's own session.
 
+### Links I click in other apps open in Desktop 1's Floorp
+
+Links from other apps (Vesktop, Steam, a terminal) open in your default browser's menu
+entry. Per-desktop Floorp points Floorp's own entry at its launcher, which picks the
+Floorp of the desktop you're on. If links go to an entry that starts Floorp directly,
+Floorp opens its default profile, which is Desktop 1's. That is what Floorp's own
+"Make default" button used to make: an entry of its own, named like
+`userapp-Floorp-ABC123.desktop`.
+
+Since 1.5.1, Floorp knows the launcher started it, so it counts as the default browser
+through Desktop Save States' entry and "Make default" picks that one. `savestate start`
+(and every update) points links that go to Floorp without the launcher back through it;
+`savestate doctor` shows where they go on its "Links" line. Restart Floorp once after
+updating. Links set to open in another browser are left alone.
+
 ### A window I opened right after logging in jumped to another desktop
 
 During the minute and a half after login, a window you open yourself can be taken for one

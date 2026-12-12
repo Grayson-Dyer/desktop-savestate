@@ -60,7 +60,7 @@ using, and it never kills or restarts anything.
   what it's doing, anything that's wrong, and one-click "keep running" / "keep in RAM".
   It costs nothing while you don't look at it: no polling, no programs started.
 - **One browser per desktop:** `savestate floorp-setup` gives each desktop its own Floorp,
-  so each one pauses on its own.
+  so each one pauses on its own, and links from other apps open in the one you're on.
 - **Handles single-copy apps:** launching an app whose running copy is paused elsewhere
   wakes it, so the new window opens where you are.
 - **Desktop memory:** after a restart, the windows Plasma reopens go back to the desktop

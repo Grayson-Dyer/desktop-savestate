@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.5.0
+VERSION=1.5.1
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -330,6 +330,13 @@ PYDOC
     else
       bad "Floorp at login" "Plasma would add extra Desktop 1 windows: run savestate start"
     fi
+    # Links from other apps: through the launcher, or straight to Desktop 1's Floorp
+    v=$(/usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup" --check-links 2>/dev/null)
+    case $? in
+      0) good "Links" "$v" ;;
+      2) note "Links" "$v" ;;
+      *) bad "Links" "${v:-the check failed}" ;;
+    esac
   fi
   echo
   echo "What happened this boot (restore, logout):"
