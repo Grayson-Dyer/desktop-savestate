@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.5.1
+VERSION=1.5.2
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -309,19 +309,33 @@ if b:   # dbus-broker ends the session if it runs out of open files
         line(None, "bus open files", f"{used}: low limit, see savestate log (most connections: {most})")
     else:
         line(True, "bus open files", f"{used} (most connections: {most})")
+bf = r.get("bus_files")
+if bf:   # far more open files on the bus than a desktop needs, at some point since the service started
+    line(None, "bus files peak", f"{bf['high']}+ at {time.strftime('%H:%M', time.localtime(bf['at']))}: {bf['text']}")
 pk = r.get("bus_peak")
 if pk:   # far more connections than a desktop needs, at some point since the service started
     most = ", ".join(f"{prog} {n}" for prog, n in pk["top"])
     line(None, "bus connections", f"up to {pk['n']} at {time.strftime('%H:%M', time.localtime(pk['at']))} "
          f"(most: {most}): a program holding hundreds is leaking them")
 PYDOC
-  mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
+  # (read the way Plasma reads it: CachyOS, for one, starts with an empty session in its
+  # own defaults under XDG_CONFIG_DIRS, which your own setting overrides)
+  if command -v kreadconfig6 >/dev/null; then
+    mode=$(kreadconfig6 --file ksmserverrc --group General --key loginMode 2>/dev/null)
+  else
+    mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
+  fi
   case "${mode:-restorePreviousLogout}" in
     restorePreviousLogout) good "Plasma reopens apps" "yes, the ones open at your last logout" ;;
     restoreSavedSession)   good "Plasma reopens apps" "yes, your manually saved session" ;;
     emptySession)          bad "Plasma reopens apps" "no: System Settings > Session > Desktop Session" ;;
     *)                     note "Plasma reopens apps" "unknown setting: $mode" ;;
   esac
+  # KWin's "bring window to current virtual desktop": every window that asks for attention
+  # joins the desktop you're on, so windows end up on several desktops and stay awake there
+  if [ "$(kreadconfig6 --file kwinrc --group Windows --key ActivationDesktopPolicy 2>/dev/null)" = BringToCurrentDesktop ]; then
+    note "KWin focus" "windows asking for attention join the desktop you're on, so they pile up on several desktops and don't freeze there: System Settings > Window Management > Window Behavior > Focus"
+  fi
   if [ -f "$CONF_DIR/floorp.conf" ]; then
     # Plasma's old-style restore would restart every Floorp copy as Desktop 1's profile
     if kreadconfig6 --file ksmserverrc --group General --key excludeApps 2>/dev/null \

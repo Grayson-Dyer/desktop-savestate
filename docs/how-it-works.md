@@ -259,12 +259,21 @@ the same way. Save important work as usual, or hibernate.
 - dbus-broker (up to at least 37) also exits when the session bus runs out of open files
   (issue #435), and it keeps the soft limit of 1024 that systemd gives user services,
   with two files per connection. When the service starts it raises the running broker's
-  soft limit to 16384 with `prlimit` (allowed for your own processes, up to their hard
-  limit), the value dbus-broker's own system-bus unit sets. `tests/bus_watch.sh` also
-  shows a bus with a low limit dying from 300 connections, and surviving them with the
-  service running. From the same `GetStats` figures the bus watch reads anyway, the
-  service notes when there are 300 connections or more (Plasma uses about 50 to 100):
-  the most it saw and the programs holding them, for the log and `savestate doctor`.
+  soft limit with `prlimit` (allowed for your own processes, up to their hard limit).
+  Until 1.5.2 that was 16384, the value dbus-broker's own system-bus unit sets, and a
+  real session still ran out (CVE-2026-16730 describes the same exit) with the bus watch
+  never seeing a crowd of connections. Since 1.5.2 it's 524288, or the hard limit if
+  that's lower: open files cost nothing until they're used. `tests/bus_watch.sh` shows a
+  bus with a low limit dying from 300 connections, and surviving 600 with the service
+  running. From the same `GetStats` figures the bus watch reads anyway, the service notes
+  when there are 300 connections or more (Plasma uses about 50 to 100): the most it saw
+  and the programs holding them, for the log and `savestate doctor`.
+- Since 1.5.2 the service also counts the files the bus holds open once a minute, frozen
+  apps or not, from `/proc/<broker>/fd` (no D-Bus call). From 1000 on (and every 1000
+  more) it asks `GetStats` who's behind them: connections (two files each) and files
+  waiting to be read, by program, and what's left over, held by the bus itself. That
+  goes in the log (`message bus: holds …`), the widget and `savestate doctor`; from 8192
+  on, or half the limit, also a notification, at most once an hour.
 
 See [`man savestate`](../man/savestate.1) for every command and setting, and the
 [FAQ](faq.md) for specific situations.

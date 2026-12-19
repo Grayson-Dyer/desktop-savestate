@@ -54,6 +54,13 @@ post_upgrade() {
   done
   _kwin
   echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."
+  if [ "$(vercmp "$2" 1.5.2)" -lt 0 ]; then
+    cat <<'MSG'
+==> 1.5.2: your session's message bus gets all the room for open files the system allows
+==>   (running out ends the session), from your next login on; already now for the bus
+==>   that's running. 'savestate log' names whatever piles them up.
+MSG
+  fi
   if [ "$(vercmp "$2" 1.5.1)" -lt 0 ]; then
     cat <<'MSG'
 ==> 1.5.1, with per-desktop Floorp: links clicked in other apps open in the Floorp of the

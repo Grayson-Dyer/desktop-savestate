@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-11" "desktop\-savestate 1.5.1" "User Commands"
+.TH SAVESTATE 1 "2026-12-18" "desktop\-savestate 1.5.2" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -428,10 +428,14 @@ shows this on its \(lqmessage bus\(rq line, and the log on its \fBdrain\fR lines
 The bus can also run out of open files. dbus\-broker uses two for each connected
 program and keeps the 1024 that systemd gives user services, and up to at least version
 37 it then exits, which ends the session (its issue #435): about 500 connections are
-enough. So the package gives the session bus 16384 from the moment it starts (a
-systemd setting for \fBdbus\-broker.service\fR, from your next login on), the value
-dbus\-broker uses for the system bus, and the service raises the limit of a bus that's
-already running as soon as it starts.
+enough. So the package gives the session bus all the room the system allows (524288,
+or less if your limits are lower) from the moment it starts (a systemd setting for
+\fBdbus\-broker.service\fR, from your next login on), and the service raises the limit
+of a bus that's already running as soon as it starts. Open files cost nothing until
+they're used. The service also counts the bus's open files once a minute: from 1000 on,
+it says in the log, the panel widget and \fBsavestate doctor\fR who's behind them
+(connections, files waiting to be read, or the bus itself), and past 8192 it sends a
+notification, at most once an hour.
 \fBsavestate doctor\fR shows the bus's connections and open files on its \(lqbus open
 files\(rq line, with the programs holding the most connections. A program that keeps
 opening connections without closing them is what uses those files up, so while anything
@@ -568,7 +572,7 @@ Default never\-freeze list, settings and rules templates.
 The panel widget.
 .TP
 .I /usr/lib/systemd/user/dbus\-broker.service.d/desktop\-savestate.conf
-Room for 16384 open files on your session's message bus.
+All the room the system allows for open files on your session's message bus.
 .TP
 .I /usr/lib/desktop\-savestate/
 The background service and the Floorp setup helper.

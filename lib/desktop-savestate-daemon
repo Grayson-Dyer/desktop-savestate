@@ -124,15 +124,25 @@ BUS_DRAIN_FOR = 1000        # ms the app runs to read them, again while more kee
 BUS_DRAIN_MAX = 10          # but at most this many seconds in a row
 BUS_BREATHE_EVERY = 120     # if the bus can't show its queues: every frozen app reads this often
 # dbus-broker (up to at least version 37) ends the whole session when the session bus
-# runs out of open files (its issue #435). It keeps the 1024 that systemd gives user
-# services and uses two per connected program, so about 500 connections are enough.
-# We give it the room dbus-broker's own system bus gets (within its hard limit).
-BUS_OPEN_FILES = 16384
+# runs out of open files (its issue #435, CVE-2026-16730). It keeps the 1024 that systemd
+# gives user services and uses two per connected program, so about 500 connections are
+# enough. 16384 (what its own system bus gets) wasn't enough either: a session ran out with
+# the watch below never seeing a crowd. So it gets all the room the system allows (up to
+# its hard limit): open files cost nothing until they're used.
+BUS_OPEN_FILES = 1 << 19
+# ...and how many it holds open is looked at once a minute, frozen apps or not (reading
+# /proc, no D-Bus call). A desktop keeps a few hundred; from BUS_FILES_LOOK on (and every
+# BUS_FILES_LOOK more) the service finds out who holds them (connections, files waiting
+# to be read, or the bus itself) and says so in the log, the widget and `savestate doctor`;
+# from BUS_FILES_ALERT on it also sends a notification (at most once an hour).
+BUS_FILES_EVERY = float(os.environ.get("SAVESTATE_BUS_FILES_EVERY", "60"))   # seconds
+BUS_FILES_LOOK = 1000
+BUS_FILES_ALERT = 8192
 # Connections on the session bus far beyond what a desktop needs (Plasma uses about 50-100):
 # the service notes the most it sees and who holds them, in the log and `savestate doctor`.
 # A program leaking connections is what used up those open files.
 BUS_CROWDED = 300
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 CLI = os.environ.get("SAVESTATE_CLI", "/usr/bin/savestate")
@@ -221,6 +231,9 @@ floorp_timer = {"id": 0}   # pending reopening of the remembered Floorp profiles
 bus_watch = {"timer": 0, "stats": None, "last_breath": 0.0, "drains": 0}
 # The most connections seen on the bus (from BUS_CROWDED on), when, and who held the most
 bus_peak = {"n": 0, "at": 0.0, "top": [], "logged": 0}
+# The session bus's open files (see BUS_FILES_*): its broker's pid, the most reported, when,
+# what was behind them, and when you were last notified
+bus_files = {"pid": None, "high": 0, "at": 0.0, "text": "", "alerted": -1e9}
 draining = {}      # scope name -> {"timer", "since"} while it's awake to read its messages
 drain_logged = {}  # scope name -> monotonic time of its last "drain" line in the log
 last_report = [0.0]    # wall-clock time of KWin's last report
@@ -243,14 +256,14 @@ def log(*args):
     print(*args, flush=True)
 
 
-def notify(summary, body):
-    """Small desktop notification (used for the Meta+K toggle)."""
+def notify(summary, body, icon="media-playback-pause", timeout=3000):
+    """Small desktop notification (the Meta+K toggle; a message bus filling up)."""
     try:
         obj = session_bus.get_object("org.freedesktop.Notifications",
                                      "/org/freedesktop/Notifications")
         dbus.Interface(obj, "org.freedesktop.Notifications").Notify(
-            "Desktop Save States", dbus.UInt32(0), "media-playback-pause", summary, body,
-            dbus.Array([], signature="s"), dbus.Dictionary({}, signature="sv"), 3000,
+            "Desktop Save States", dbus.UInt32(0), icon, summary, body,
+            dbus.Array([], signature="s"), dbus.Dictionary({}, signature="sv"), timeout,
             ignore_reply=True)
     except Exception as e:
         log(f"[warn] notification failed: {e!r}")
@@ -1067,17 +1080,108 @@ def give_bus_room():
         log(f"[warn] couldn't give the message bus more room for open files ({e})")
 
 
+def prog_of(pid):
+    """A process's program name, or "?"."""
+    try:
+        with open(f"/proc/{int(pid)}/comm") as f:
+            return f.read().strip()
+    except (OSError, TypeError, ValueError):
+        return "?"
+
+
 def top_holders(peers, n=3):
     """The programs holding the most of these bus connections: [(name, count), ...]."""
     holders = {}
     for peer in peers:
         try:
-            with open(f"/proc/{int(peer[1]['ProcessID'])}/comm") as f:
-                prog = f.read().strip()
-        except (OSError, KeyError, IndexError, TypeError, ValueError):
+            prog = prog_of(peer[1]["ProcessID"])
+        except (KeyError, IndexError, TypeError):
             prog = "?"
         holders[prog] = holders.get(prog, 0) + 1
     return sorted(holders.items(), key=lambda kv: -kv[1])[:n]
+
+
+def bus_open_files():
+    """(files the session bus holds open, its limit or 0 for none), or (None, 0) when that
+    can't be read (another bus program). Reads /proc; asks the bus which process is its
+    broker only when that isn't known yet, or the bus was restarted."""
+    for _attempt in range(2):
+        pid = bus_files["pid"]
+        if pid:
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    if f.read().strip() != "dbus-broker":
+                        raise OSError("not the broker any more")
+                n = len(os.listdir(f"/proc/{pid}/fd"))
+                soft = resource.prlimit(pid, resource.RLIMIT_NOFILE)[0]
+                return n, (0 if soft == resource.RLIM_INFINITY else soft)
+            except (OSError, ValueError):
+                pass
+        bus_files["pid"] = bus_process()
+        if not bus_files["pid"]:
+            break
+    return None, 0
+
+
+def bus_files_text(n, limit):
+    """What's behind the files the session bus holds open: its connections (two files
+    each) and files waiting to be read, by program, and what the bus holds itself."""
+    head = f"The message bus holds {n} open files" + (f" of {limit}" if limit else "")
+    try:
+        stats = session_bus.call_blocking(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Debug.Stats",
+            "GetStats", "", (), timeout=3)
+        peers = stats["org.bus1.DBus.Debug.Stats.PeerAccounting"]
+    except Exception:
+        return head
+    note_crowd(peers)
+    waiting, total = {}, 0
+    for peer in peers:
+        try:
+            fds = int(peer[2].get("OutgoingFds", 0))
+            if fds:
+                prog = prog_of(peer[1].get("ProcessID"))
+                waiting[prog] = waiting.get(prog, 0) + fds
+                total += fds
+        except (AttributeError, IndexError, TypeError, ValueError):
+            continue
+    parts = [f"{len(peers)} connections (most: "
+             + ", ".join(f"{prog} {c}" for prog, c in top_holders(peers)) + ")"]
+    if total:
+        parts.append(f"{total} files waiting to be read (most: " + ", ".join(
+            f"{prog} {c}" for prog, c in sorted(waiting.items(), key=lambda kv: -kv[1])[:3]) + ")")
+    own = n - 2 * len(peers) - total
+    if own > n // 2:
+        parts.append(f"{own} held by the bus itself")
+    return f"{head}: " + "; ".join(parts)
+
+
+def check_bus_files():
+    """Once a minute: is the session bus holding far more files open than a desktop needs?
+    Then find out who's behind it (on each new high), keep it in the widget while it lasts,
+    and notify you before it gets near the end of its room (see BUS_FILES_*)."""
+    n, limit = bus_open_files()
+    if n is None or n < BUS_FILES_LOOK:
+        if n is not None:
+            bus_files["high"] = 0          # back to normal: the next climb is news again
+        return GLib.SOURCE_CONTINUE
+    if n >= bus_files["high"] + BUS_FILES_LOOK:
+        text = bus_files_text(n, limit)    # a D-Bus call: not under the lock
+        with lock:
+            bus_files.update(high=n - n % BUS_FILES_LOOK, at=time.time(), text=text)
+        log("message bus: " + text.removeprefix("The message bus "))
+    danger = n >= BUS_FILES_ALERT or (limit and n >= limit // 2)
+    with lock:
+        note_trouble("busfiles", "error" if danger else "warning", bus_files["text"],
+                     "A program holding hundreds of connections, or not reading its "
+                     "messages, is the cause: restart it. If it's the bus itself, log out "
+                     "and back in.")
+    if danger and time.monotonic() - bus_files["alerted"] >= 3600:
+        bus_files["alerted"] = time.monotonic()
+        notify("The message bus is filling up", bus_files["text"] + ". Restart the program "
+               "named there, or log out and back in soon: if the bus runs out, the session "
+               "ends.", icon="dialog-warning", timeout=-1)
+    return GLib.SOURCE_CONTINUE
 
 
 def note_crowd(peers):
@@ -1682,12 +1786,63 @@ def floorp_running(n, conf):
         return True
 
 
-def plasma_restores_sessions():
+def read_kde_entry(path, group, key):
+    """(value or None, whether it's locked with [$i]) for one entry of a KDE config file."""
     try:
-        with open(os.path.expanduser("~/.config/ksmserverrc")) as f:
-            return "loginMode=emptySession" not in f.read().replace(" ", "")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
     except OSError:
-        return True                    # Plasma's default restores the last session
+        return None, False
+    value, locked, here, first = None, False, None, True
+    for ln in lines:
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("["):
+            if s == "[$i]" and first:             # the whole file is locked
+                locked = True
+            else:
+                m = re.fullmatch(r"\[([^\]]*)\](\[\$i\])?", s)
+                here = m.group(1) if m else None
+                if here == group and m.group(2):
+                    locked = True                 # the whole group is locked
+            first = False
+            continue
+        first = False
+        if here != group or "=" not in s:
+            continue
+        name, val = s.split("=", 1)
+        name, _, flags = name.strip().partition("[")
+        if name.rstrip() != key or (flags and not flags.startswith("$")):
+            continue                              # another key, or a translation (key[de]=)
+        value = val.strip()
+        if flags.startswith("$i"):
+            locked = True
+    return value, locked
+
+
+def kde_setting(name, group, key, env=None):
+    """A KDE setting the way KDE reads it: your own file over the defaults in
+    XDG_CONFIG_DIRS (where CachyOS keeps its own), unless one of those locks it. None if
+    it isn't set anywhere."""
+    env = os.environ if env is None else env
+    dirs = [env.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")]
+    dirs += [d for d in (env.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":") if d]
+    value = None
+    for d in reversed(dirs):           # the least important first: each next one overrides it
+        found, locked = read_kde_entry(os.path.join(d, name), group, key)
+        if found is not None:
+            value = found
+        if locked:                     # ...unless this one locks it
+            break
+    return value
+
+
+def plasma_restores_sessions():
+    """Does Plasma reopen your apps at login? Read the way Plasma reads it (CachyOS, for
+    one, starts with an empty session in its own defaults, under XDG_CONFIG_DIRS)."""
+    mode = kde_setting("ksmserverrc", "General", "loginMode", session_environment())
+    return (mode or "restorePreviousLogout") != "emptySession"
 
 
 def launch_missing_floorp():
@@ -1885,6 +2040,7 @@ def doctor_report():
             "paused": os.path.exists(PAUSE_FILE),
             "bus_watch": bus_watch_state(), "bus_drains": bus_watch["drains"], "bus": bus,
             "bus_peak": {k: bus_peak[k] for k in ("n", "at", "top")} if bus_peak["n"] else None,
+            "bus_files": {k: bus_files[k] for k in ("high", "at", "text")} if bus_files["high"] else None,
             "swap": {"text": swap_text(), "when": SWAP_WHEN, "free": meminfo() or 0,
                      "low": memwatch["low"], "game": memwatch["game"],
                      "moved": sum(1 for st in frozen.values() if st["reclaimed"])},
@@ -2378,6 +2534,8 @@ def main():
     DBusGMainLoop(set_as_default=True)
     bus = session_bus = dbus.SessionBus()
     give_bus_room()                # first: a busy session can fill the bus at any time
+    if BUS_FILES_EVERY > 0:
+        timer(BUS_FILES_EVERY, check_bus_files)
     name = dbus.service.BusName(BUS_NAME, bus, do_not_queue=True)  # noqa: F841
     service[0] = SaveState(bus, OBJ_PATH)
     try:  # hear about every app launch from the systemd user manager

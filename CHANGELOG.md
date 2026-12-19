@@ -6,6 +6,27 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-18
+
+### Fixed
+- A session ended when its message bus ran out of the 16384 open files Desktop Save
+  States gave it: dbus-broker (up to at least version 37) exits then, and takes the
+  desktop with it (CVE-2026-16730). The bus now gets all the room the system allows
+  (524288, or less if your limits are lower), which costs nothing until it's used.
+- The service now counts the files the bus holds open once a minute, frozen apps or not
+  (reading /proc, no D-Bus call). From 1000 on it finds out who's behind them
+  (connections, files waiting to be read, or the bus itself) and says so in the log
+  (`message bus: holds …`), the panel widget and `savestate doctor`, and past 8192 it
+  sends a notification, at most once an hour.
+- Plasma's "launch apps that were open" setting is read the way Plasma reads it, with
+  the defaults in `XDG_CONFIG_DIRS` (CachyOS starts with an empty session there).
+  `savestate doctor` said Plasma reopens apps when it didn't, and the service reopened
+  each desktop's Floorp although Plasma reopened nothing else.
+
+### Added
+- `savestate doctor` notes when KWin brings windows that ask for attention to the
+  desktop you're on: they then pile up on several desktops and don't freeze there.
+
 ## [1.5.1] - 2026-12-11
 
 ### Fixed
@@ -429,7 +450,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.2
 [1.5.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.1
 [1.5.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.4.0

@@ -145,12 +145,14 @@ Desktop Save States guards against both:
 - **It runs out of open files** (`journalctl --user -u dbus-broker` says "Too many open
   files"). dbus-broker uses two for each connected program and keeps the 1024 that
   systemd gives it, and up to at least version 37 it then exits (dbus-broker issue #435),
-  so about 500 connections are enough. Since 1.1.6 the service raises that limit to
-  16384 as soon as it starts. `savestate doctor` shows the bus's connections and open
-  files, and which programs hold the most connections: if one program holds hundreds,
-  that program is leaking them. Since 1.2.1 the service notes that by itself while apps
-  are frozen: a `bus connections` line in `savestate doctor` gives the most connections
-  it saw and who held them, and `savestate log` has a `message bus: … connections` line.
+  so about 500 connections are enough. Since 1.1.6 the service raises that limit as soon
+  as it starts; since 1.5.2 to 524288, after a session ran out of the 16384 it got before.
+  `savestate doctor` shows the bus's connections and open files, and which programs hold
+  the most connections: if one program holds hundreds, that program is leaking them.
+  Since 1.5.2 the service also counts the bus's open files once a minute: from 1000 on,
+  `savestate log` has a `message bus: holds …` line saying who's behind them
+  (connections, files waiting to be read, or the bus itself), the widget shows it, and
+  past 8192 you get a notification.
 - **Messages for paused apps pile up** until they fill the bus's allowance, after which it
   disconnects programs that are still working, KWin included. Since 1.1.5 the service
   lets a paused app read its messages when they pile up (`drain` lines in

@@ -60,6 +60,8 @@ for n,m in {"dbus":dbus,"dbus.lowlevel":dbus.lowlevel,"dbus.service":dbus.servic
 for _k in [k for k in os.environ if k.startswith("SAVESTATE_")]:
     del os.environ[_k]
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
+# (nor its KDE settings: CachyOS, for one, has its own defaults in XDG_CONFIG_DIRS)
+os.environ.pop("XDG_CONFIG_HOME", None); os.environ["XDG_CONFIG_DIRS"] = tempfile.mkdtemp()
 d = types.ModuleType("d"); exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), d.__dict__)
 UID = os.getuid()
 d.FREEZE_DELAY = 0   # most tests: freeze immediately; the delay is tested at the end
@@ -682,7 +684,8 @@ assert d.bus_process() == broker.pid, "the bus names its launcher; the broker is
 logs = []; d.log = lambda *a: logs.append(" ".join(map(str, a)))
 d.give_bus_room()
 soft, hard = resource.prlimit(broker.pid, resource.RLIMIT_NOFILE)
-assert soft == (16384 if hard == resource.RLIM_INFINITY else min(16384, hard)), soft
+assert soft == (d.BUS_OPEN_FILES if hard == resource.RLIM_INFINITY else min(d.BUS_OPEN_FILES, hard)), soft
+assert d.BUS_OPEN_FILES >= 1 << 19, "16384 ran out on a real session: all the room the system allows"
 assert any("room for" in l and "it had 256" in l for l in logs)
 logs.clear(); d.give_bus_room(); assert not logs, "already enough: left alone"
 h = d.bus_health()
@@ -693,6 +696,63 @@ replies["GetConnectionUnixProcessID"] = broker.pid
 assert d.bus_process() is None and d.bus_health() is None
 broker.kill(); broker.wait(); broker.stdout.close(); d.log = _log
 print("bus open files OK")
+
+# --- 1.5.2: how many files the bus holds, looked at every minute, frozen apps or not --------
+# (a session's bus ran out of its 16384 while the watch never saw a crowd of connections)
+holder = _sp.Popen([sys.executable, "-c", "import ctypes, os, time; ctypes.CDLL(None).prctl(15, b'dbus-broker', 0, 0, 0)"
+                    "; fds = [os.open('/dev/null', os.O_RDONLY) for _ in range(120)]"
+                    "; print('ready', flush=True); time.sleep(30)"], stdout=_sp.PIPE)
+assert holder.stdout.readline().strip() == b"ready"
+peers = [[f":1.{i}", {"ProcessID": os.getpid(), "UnixUserID": UID}, {"OutgoingFds": 0}] for i in range(20)] + \
+        [[":9.1", {"ProcessID": 999999999, "UnixUserID": UID}, {"OutgoingFds": 70}]]
+replies = {"GetConnectionUnixProcessID": os.getpid(), "GetStats": {
+    "org.bus1.DBus.Debug.Stats.PeerAccounting": peers, "org.bus1.DBus.Debug.Stats.UserAccounting": []}}
+d.session_bus = types.SimpleNamespace(call_blocking=lambda _n, _p, _i, method, *a, **k: replies[method])
+logs = []; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+sent = []; _notify = d.notify; d.notify = lambda *a, **k: sent.append(a)
+said = lambda: [l for l in logs if l.startswith("message bus: holds ")]
+d.bus_files.update(pid=None, high=0, at=0.0, text="", alerted=-1e9); d.trouble.pop("busfiles", None)
+assert d.check_bus_files() is True and d.bus_files["pid"] == holder.pid, "found the broker"
+assert not logs and "busfiles" not in d.trouble, "a usual number of files: nothing to say"
+d.BUS_FILES_LOOK = 100                      # (the stand-in holds about 125)
+d.check_bus_files()
+assert len(said()) == 1 and "21 connections (most: " in said()[0], logs
+assert "70 files waiting to be read (most: ? 70)" in said()[0] and "held by the bus itself" not in said()[0]
+assert d.trouble["busfiles"][0] == "warning" and not sent, "in the widget; no notification yet"
+d.check_bus_files(); assert len(said()) == 1, "said again only 100 files later"
+d.BUS_FILES_ALERT = 100; d.check_bus_files()
+assert d.trouble["busfiles"][0] == "error" and len(sent) == 1 and "filling up" in sent[0][0], sent
+d.check_bus_files(); assert len(sent) == 1, "a notification at most once an hour"
+assert json.loads(d.doctor_report())["bus_files"]["high"] == 100, "and in savestate doctor"
+replies["GetStats"] = {"org.bus1.DBus.Debug.Stats.PeerAccounting": peers[:3],
+                       "org.bus1.DBus.Debug.Stats.UserAccounting": []}
+d.bus_files["high"] = 0; logs.clear(); d.check_bus_files()
+assert "held by the bus itself" in said()[0], logs
+d.BUS_FILES_LOOK = 10 ** 6; d.check_bus_files(); assert d.bus_files["high"] == 0, "back to normal: news again next time"
+holder.kill(); holder.wait(); holder.stdout.close()
+d.BUS_FILES_LOOK = 100
+assert d.check_bus_files() is True and d.bus_files["pid"] is None, "the broker is gone: nothing to read"
+d.BUS_FILES_LOOK, d.BUS_FILES_ALERT = 1000, 8192
+d.trouble.pop("busfiles", None); d.bus_files.update(high=0, text="")
+d.notify = _notify; d.log = _log
+print("bus files watch OK")
+
+# --- 1.5.2: Plasma's "launch apps that were open", read the way Plasma reads it ------------
+plasma_rc = os.path.expanduser("~/.config/ksmserverrc"); saved_rc = _real_open(plasma_rc).read()
+cachy = os.environ["XDG_CONFIG_DIRS"]
+_real_open(os.path.join(cachy, "ksmserverrc"), "w").write("[General]\nloginMode=emptySession\n")
+os.remove(plasma_rc)
+assert d.plasma_restores_sessions() is False, "CachyOS's own default: start with an empty session"
+_real_open(plasma_rc, "w").write("[General]\nconfirmLogout=false\nloginMode=restorePreviousLogout\n")
+assert d.plasma_restores_sessions() is True, "your own setting wins"
+_real_open(os.path.join(cachy, "ksmserverrc"), "w").write("[General]\nloginMode[$i]=emptySession\n")
+assert d.plasma_restores_sessions() is False, "unless the system's default is locked"
+_real_open(plasma_rc, "w").write("[Other]\nloginMode=restorePreviousLogout\n")
+os.remove(os.path.join(cachy, "ksmserverrc"))
+assert d.plasma_restores_sessions() is True, "nothing set anywhere: Plasma's default reopens apps"
+assert d.kde_setting("ksmserverrc", "General", "loginMode") is None
+_real_open(plasma_rc, "w").write(saved_rc)
+print("Plasma's login setting OK")
 
 # --- 1.2.0: lighter on the machine ---------------------------------------------------------
 d.FREEZE_DELAY = 0; d.RECLAIM_AFTER = 120
