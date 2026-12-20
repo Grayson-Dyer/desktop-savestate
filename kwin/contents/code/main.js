@@ -169,7 +169,8 @@ function watch(w) {
 // Only windows this script hid are ever shown again by it: one you hid yourself (window
 // menu > More Actions > Hide from Screenshots and Screen Recordings) stays hidden, and
 // one you show that way stays shown while it's on a private desktop. A window pinned to
-// all desktops isn't any one desktop's, so it's left as it is.
+// all desktops (a chat app, say) is on the private ones too: it's hidden while you're on
+// one of them, and shown again when you go to a desktop that isn't private.
 // Nothing runs for this while no desktop is private. (Its state is at the top.)
 
 function readPrivate() {
@@ -187,7 +188,10 @@ function managedForPrivacy(w) {   // top-level app windows (KWin passes it on to
 }
 
 function onPrivateDesktop(w) {
-    if (w.onAllDesktops) return false;
+    if (w.onAllDesktops) {
+        const cur = workspace.currentDesktop;
+        return !!cur && !!privateIds[cur.id];
+    }
     const ds = w.desktops || [];
     for (let i = 0; i < ds.length; i++) if (ds[i] && privateIds[ds[i].id]) return true;
     return false;
@@ -241,6 +245,12 @@ function watchPrivacy(w) {
 function updateAllPrivacy(adopt) {
     const wins = workspace.windowList();
     for (let i = 0; i < wins.length; i++) updatePrivacy(wins[i], adopt);
+}
+
+function updatePinnedPrivacy() {   // you went to another desktop: private or not?
+    if (!anyPrivate) return;       // (no desktop private: nothing of this script's is hidden)
+    const wins = workspace.windowList();
+    for (let i = 0; i < wins.length; i++) if (wins[i] && wins[i].onAllDesktops) updatePrivacy(wins[i]);
 }
 
 function loadPrivate() {
@@ -301,7 +311,9 @@ updateAllPrivacy(true);
 workspace.windowAdded.connect(function (w) {
     watch(w);
     updatePrivacy(w);
-    if (restoring && w && w.normalWindow) {
+    // (a window that opens on all desktops, from a KWin window rule or because the app
+    // asked for it, stays there: the service isn't asked where it goes)
+    if (restoring && w && w.normalWindow && !w.onAllDesktops) {
         askPlace(w, false);
         // Apps often set their real title a moment after opening; that helps
         // tell several windows of the same app apart.
@@ -322,5 +334,8 @@ workspace.windowRemoved.connect(function (w) {
     }
     if (main) requestSync();
 });
-workspace.currentDesktopChanged.connect(requestSync);
+workspace.currentDesktopChanged.connect(function () {
+    updatePinnedPrivacy();
+    requestSync();
+});
 sync();

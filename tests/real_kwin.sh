@@ -103,6 +103,22 @@ JSEOF
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$T/fullscreen.js" savestate-test-fullscreen >/dev/null
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
 ok_within 10 'report $APP "w[6] is True"' "a window going fullscreen is reported"
+# Pinned to all desktops (a chat app, say): hidden while you're on a private desktop,
+# shown on one that isn't
+cat > "$T/pin.js" <<'JSEOF'
+for (const w of workspace.windowList())
+    if (w.caption === "savestate test window") w.onAllDesktops = true;
+JSEOF
+kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$T/pin.js" savestate-test-pin >/dev/null
+kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
+ok_within 10 'report $APP "w[2] == \"All desktops\" and w[1]"' "a window pinned to all desktops is reported so"
+D1=$(kwin --json=short get-property "${VDM[@]}" desktops | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"][0][1])')
+kwin set-property "${VDM[@]}" current s "$D1"
+sleep 1; probe
+ok_within 10 'probed false' "pinned, on Desktop 1 (not private): it shows in recordings"
+kwin set-property "${VDM[@]}" current s "$D2"
+sleep 1; probe
+ok_within 10 'probed true' "pinned, on private Desktop 2: kept out of recordings"
 # savestate private off 2: KWin reads its settings again, and the window shows in recordings
 kwriteconfig6 --file kwinrc --group Script-desktop-savestate --key PrivateDesktops --delete
 kwin --expect-reply=no call org.kde.KWin /KWin org.kde.KWin reconfigure

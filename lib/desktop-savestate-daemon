@@ -142,7 +142,7 @@ BUS_FILES_ALERT = 8192
 # the service notes the most it sees and who holds them, in the log and `savestate doctor`.
 # A program leaking connections is what used up those open files.
 BUS_CROWDED = 300
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 CLI = os.environ.get("SAVESTATE_CLI", "/usr/bin/savestate")

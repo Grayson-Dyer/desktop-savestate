@@ -232,7 +232,21 @@ any systemd Linux, but window tracking relies on KWin, so other desktops are not
 
 - For now: press **Meta+K** on its window (press again to undo; resets when the app closes).
 - Always: `savestate exclude` and add a word from its name.
-- Visible everywhere: right-click its title bar → Move to Desktop → All Desktops.
+- Visible everywhere: right-click its title bar → Move to Desktop → All Desktops. An app
+  with a window on every desktop is on the one you're on, so it never freezes.
+
+### How do I keep an app like Vesktop or Claude on every desktop?
+
+KDE forgets "All Desktops" when the app closes. To make it stick, give the app a window
+rule: right-click its title bar → More Actions → Configure Special Application
+Settings… → Add Property… → Virtual Desktop, set it to **Apply Initially** and **All
+Desktops**, then OK. Every window it opens then starts on all desktops, and you can still
+move one elsewhere for a while. (**Force** keeps it there for good.)
+
+Desktop Save States goes along with it: an app with a window on all desktops never
+freezes, a window that opens on all desktops stays there when windows are put back
+after login (since 1.5.3), and while you're on a private desktop a window pinned to all
+desktops is kept out of screenshots and recordings like the rest of that desktop.
 
 ### Can I keep a desktop out of my screen recordings and streams?
 
@@ -247,8 +261,9 @@ them. A message on screen says which, and the panel widget warns while they show
 window, use its own menu: More Actions → Hide from Screenshots and Screen Recordings.
 `savestate private` lists the private desktops, `savestate private off` makes one normal.
 
-It doesn't cover windows pinned to all desktops, notifications (Plasma shows those: turn
-on Do Not Disturb while you record), the previews Plasma and KWin draw themselves (task
+Windows pinned to all desktops are on the private ones too: they're hidden while you're on
+a private desktop, and show on the others. It doesn't cover notifications (Plasma shows
+those: turn on Do Not Disturb while you record), the previews Plasma and KWin draw themselves (task
 manager tooltips, the Overview), a capture where you pick that one window on purpose, or
 programs that read the screen without going through KWin.
 

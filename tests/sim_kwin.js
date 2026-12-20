@@ -63,6 +63,13 @@ const pop = W(81, [D2], { normalWindow: false, popupWindow: true });
 const before = calls.filter(c => c[3] === "Place").length;
 wins.push(pop); workspace.windowAdded.emit(pop);
 assert.strictEqual(calls.filter(c => c[3] === "Place").length, before);
+// a window that opens on all desktops (a KWin window rule, or the app asked) stays there
+placeAnswer = "d2";
+const ruled = W(83, [], { onAllDesktops: true, resourceClass: "vesktop", caption: "Discord" });
+wins.push(ruled); workspace.windowAdded.emit(ruled);
+ruled.caption = "#general - Discord"; ruled.captionChanged.emit();
+assert.strictEqual(calls.filter(c => c[3] === "Place").length, before, "not asked where it goes");
+assert.ok(ruled.onAllDesktops, "still on all desktops");
 // A browser window before its page is back: "wait" answers don't use up its asks
 placeAnswer = "wait";
 const bw = W(82, [D1], { caption: "Ablaze Floorp" });
@@ -170,7 +177,12 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     const report = () => JSON.parse(sent.filter(c => c[3] === "Update").at(-1)[4]);
     const press = n => keys[n][1]();
     assert.ok(hid(list[1]) && !hid(list[0]), "Desktop 2 is private: its window is hidden, Desktop 1's isn't");
-    assert.ok(!hid(list[2]), "a window pinned to all desktops is left alone");
+    assert.ok(!hid(list[2]), "a window pinned to all desktops isn't hidden on a desktop that isn't private");
+    ws.currentDesktop = D2; ws.currentDesktopChanged.emit();
+    assert.ok(hid(list[2]) && hid(list[1]), "...but while you're on a private desktop it's hidden too");
+    ws.currentDesktop = D3; ws.currentDesktopChanged.emit();
+    assert.ok(!hid(list[2]), "and shown again on one that isn't");
+    ws.currentDesktop = D1; ws.currentDesktopChanged.emit();
     assert.ok(!hid(list[4]), "popups get it from their window, from KWin: not set here");
     assert.deepStrictEqual(report().private, { desktops: [["d2", "Desktop 2"]], shown: false });
     assert.strictEqual(keys.DesktopSaveStatePrivate[0], "Meta+Shift+P");
@@ -196,6 +208,9 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     // Meta+Shift+P: recordings may see them, with a message on screen; again: hidden
     press("DesktopSaveStatePrivate");
     assert.ok(!hid(nw) && !hid(list[1]) && hid(mine), "shown for now (yours stays hidden)");
+    ws.currentDesktop = D2; ws.currentDesktopChanged.emit();
+    assert.ok(!hid(list[2]), "a pinned window too, while they're shown");
+    ws.currentDesktop = D1; ws.currentDesktopChanged.emit();
     assert.deepStrictEqual(osd.at(-1).slice(4), ["view-visible", "Private desktops show in screenshots and recordings"]);
     assert.strictEqual(report().private.shown, true, "and the service is told");
     const nw2 = PW(80, [D2]); list.push(nw2); ws.windowAdded.emit(nw2);

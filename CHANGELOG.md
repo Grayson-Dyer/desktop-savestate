@@ -6,6 +6,22 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-20
+
+### Changed
+- A window pinned to all desktops (a chat app, say) is on your private desktops too, so
+  it's now kept out of screenshots and recordings while you're on one, and shown again on
+  a desktop that isn't private. Before, it always showed.
+
+### Fixed
+- After login, a window that opens on all desktops (from a KWin window rule, or because
+  the app asked for it) stays there. Putting windows back on their desktops moved it to
+  the one it had last time.
+
+### Documentation
+- How to keep an app like Vesktop or Claude on every desktop for good: a KWin window rule
+  ("Virtual Desktop: Apply Initially, All Desktops").
+
 ## [1.5.2] - 2026-12-18
 
 ### Fixed
@@ -450,7 +466,8 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.3
 [1.5.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.2
 [1.5.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.1
 [1.5.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.0

@@ -1,4 +1,4 @@
-.TH SAVESTATE 1 "2026-12-18" "desktop\-savestate 1.5.2" "User Commands"
+.TH SAVESTATE 1 "2026-12-20" "desktop\-savestate 1.5.3" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
@@ -276,7 +276,8 @@ desktop, and one you hide yourself stays hidden wherever it goes. A window rule 
 app (System Settings \(-> Window Management \(-> Window Rules, \(lqHide from screenshots and
 screen recordings\(rq) wins over all of this.
 .PP
-Not covered: windows pinned to all desktops (they aren't one desktop's); notifications,
+A window pinned to all desktops is on the private ones too: it's hidden while you're on a
+private desktop and shown on the others. Not covered: notifications,
 which Plasma shows, not the app (turn on Do Not Disturb while you record); window previews
 Plasma or KWin draw themselves, like the task manager's tooltips and the Overview; picking
 one window on purpose in a \(lqwindow\(rq capture; and programs that read the screen
@@ -461,7 +462,8 @@ desktop, because most apps do not tell it where they were. Desktop Save States f
 that gap (\(lqdesktop memory\(rq):
 .IP \(bu 2
 It remembers which desktop every window is on (including windows pinned to all
-desktops), in \fI~/.config/desktop\-savestate/layout.json\fR.
+desktops), in \fI~/.config/desktop\-savestate/layout.json\fR. A window that opens on
+all desktops (a KWin window rule, or the app's own choice) stays there.
 .IP \(bu 2
 For a minute and a half after you log in, every window Plasma reopens is moved back to
 the desktop it was on. Windows are matched by app and title. A window that shows only
