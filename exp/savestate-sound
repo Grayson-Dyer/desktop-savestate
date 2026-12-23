@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+savestate-sound park STATE PID...   take these processes' PipeWire sound off your sound card
+savestate-sound back STATE...       and put it back, following your sound settings as before
+
+An app that plays through PipeWire itself (OpenAL, as in Minecraft, mpv, some games; most
+others go through its PulseAudio side) is part of your sound card's cycle: each time the
+card needs sound, PipeWire asks the app for its share and waits for it. A frozen app never
+answers, so everything else you hear stutters, or turns robotic, until it thaws. So
+desktop-savestate-daemon runs this right before it freezes such an app and right after it
+thaws it.
+
+It moves the app's streams to an output of their own that leads nowhere, the way a volume
+control moves an app to another device: WirePlumber, which decides where sound goes, knows
+about it, and brings the app back to the right device when it returns, also if you've
+switched to headphones meanwhile. Nothing runs while an app is parked there.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+PARKED = "desktop-savestate.parked"     # that output's name (it isn't in your device lists)
+SINK = ("{ factory.name=support.null-audio-sink node.name=" + PARKED + " node.description=\"Frozen apps\""
+        " media.class=Audio/Sink/Internal object.linger=true audio.position=[FL FR]"
+        " priority.session=0 priority.driver=0 }")
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, timeout=2, text=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+class Graph:
+    """What PipeWire has right now (pw-dump)."""
+
+    def __init__(self):
+        try:
+            self.objects = json.loads(run("pw-dump", "-N") or run("pw-dump") or "[]")
+        except ValueError:
+            self.objects = []
+        self.props = {o["id"]: (o.get("info") or {}).get("props") or {} for o in self.objects}
+
+    def kind(self, name):
+        return [o for o in self.objects if o.get("type", "").endswith(":" + name)]
+
+    def outputs_of(self, pids):
+        """These processes' playing streams that the sound card waits for."""
+        clients = {o["id"] for o in self.kind("Client")
+                   if str(self.props[o["id"]].get("pipewire.sec.pid")) in pids}
+        return [o["id"] for o in self.kind("Node")
+                if self.props[o["id"]].get("client.id") in clients
+                and self.props[o["id"]].get("media.class") == "Stream/Output/Audio"
+                and str(self.props[o["id"]].get("node.async", "")).lower() != "true"]
+
+    def links(self, nodes, to=None):
+        """[(link id, node it goes to)] of these streams."""
+        found = [(o["id"], o["info"]["input-node-id"]) for o in self.kind("Link")
+                 if o.get("info") and o["info"].get("output-node-id") in nodes]
+        return [ln for ln in found if to is None or ln[1] == to]
+
+    def parked_sink(self):
+        return next((o["id"] for o in self.kind("Node") if self.props[o["id"]].get("node.name") == PARKED), None)
+
+    def targets(self):
+        """{node id: {key: (type, value)}}: where you (or the app) told streams to go."""
+        out = {}
+        for o in self.kind("Metadata"):
+            if (o.get("props") or self.props[o["id"]]).get("metadata.name") == "default":
+                for e in o.get("metadata") or []:
+                    if e.get("key") in ("target.object", "target.node"):
+                        value = e.get("value")
+                        out.setdefault(e.get("subject"), {})[e["key"]] = (
+                            e.get("type") or "", value if isinstance(value, str) else json.dumps(value))
+        return out
+
+
+def park(state, pids):
+    graph = Graph()
+    nodes = graph.outputs_of(set(pids))
+    if not nodes or not graph.links(nodes):
+        return
+    sink = graph.parked_sink()
+    if sink is None:
+        run("pw-cli", "create-node", "adapter", SINK)
+    targets = graph.targets()
+    # Written down first, so it can be undone whatever happens after this
+    os.makedirs(os.path.dirname(state), mode=0o700, exist_ok=True)
+    with open(state + ".tmp", "w") as f:
+        json.dump({str(n): targets.get(n, {}) for n in nodes}, f)
+    os.replace(state + ".tmp", state)
+    for n in nodes:
+        run("pw-metadata", str(n), "target.object", PARKED)
+    # WirePlumber moves them. Then unplug them there too: nothing keeps time for them
+    for _attempt in range(25):
+        time.sleep(0.02)
+        graph = Graph()
+        sink = graph.parked_sink()
+        there = graph.links(nodes, sink) if sink is not None else []
+        if there and len(there) == len(graph.links(nodes)):
+            break
+    for link, _node in graph.links(nodes):
+        run("pw-cli", "destroy", str(link))
+
+
+def back(state):
+    try:
+        with open(state) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = {}
+    for node, before in saved.items():
+        # As it was: following the default device, or on the one it had been told to use
+        keys = dict(before) or {"target.object": None}
+        keys.setdefault("target.object", None)
+        for key, was in keys.items():
+            if was is None:
+                run("pw-metadata", "-d", node, key)
+            else:
+                run("pw-metadata", node, key, was[1], *([was[0]] if was[0] else []))
+    try:
+        os.unlink(state)
+        if not os.listdir(os.path.dirname(state)):       # nothing's parked any more
+            sink = Graph().parked_sink()
+            if sink is not None:
+                run("pw-cli", "destroy", str(sink))
+    except OSError:
+        pass
+
+
+def main():
+    if len(sys.argv) > 3 and sys.argv[1] == "park":
+        park(sys.argv[2], sys.argv[3:])
+    elif len(sys.argv) > 2 and sys.argv[1] == "back":
+        for state in sys.argv[2:]:
+            back(state)
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

@@ -8,5 +8,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pacman -Syu --noconfirm --needed pipewire pipewire-audio wireplumber dbus python procps-ng gcc pkgconf libpipewire >/dev/null 2>&1; pacman -Q pipewire wireplumber; useradd -m tester; chown -R tester .
-      - run: for m in none unlink hide; do echo "=== $m"; su tester -c "timeout 60 dbus-run-session -- exp/audio.sh $m"; done
+      - run: |
+          for m in none park "park switch"; do echo "=== $m"; su tester -c "SND=$PWD/exp/savestate-sound SRC=$PWD/exp/rtplay.c LOG=12 timeout 60 dbus-run-session -- exp/audio.sh $m"; done
         shell: bash
