@@ -407,7 +407,7 @@ Item {
                     PlasmaComponents.ToolButton {
                         // (its rule in rules.txt; a Floorp copy can't have one of its own)
                         visible: sharedRow.modelData.all && !sharedRow.modelData.fixed
-                        text: sharedRow.modelData.rule ? "Only one" : "Always"
+                        text: sharedRow.modelData.rule ? "Only here" : "Always"
                         icon.name: sharedRow.modelData.rule ? "window-unpin" : "window-pin"
                         font: Kirigami.Theme.smallFont
                         Accessible.name: sharedRow.modelData.rule ? "Show it only on this desktop"

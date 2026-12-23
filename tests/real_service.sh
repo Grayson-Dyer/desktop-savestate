@@ -94,7 +94,7 @@ json.dump({"version": 1, "saved_at": 5, "session_end": None, "asleep": None, "de
            "windows": [win("org.qt-project.back", "back", 1), win("back", "back", 2), win("org.qt-project.missing", "missing", 3), win("missing", "missing", 4)]}, open(path, "w"))
 PYEOF
 export FAKE_SCOPES_FILE=$T/scopes SAVESTATE_APP_SLICE=$S SAVESTATE_FREEZE_DELAY=0.5 SAVESTATE_DATA_DIR=$PWD/share SAVESTATE_LIBDIR=$PWD/lib
-export SAVESTATE_CLI=$PWD/bin/savestate
+export SAVESTATE_CLI=$PWD/bin/savestate FAKE_LOGIN_SETTLE=3
 python3 tests/daemon_wrap.py lib/desktop-savestate-daemon > "$T/log" 2>&1 & DM=$!
 ok_within 10 'said Doctor "a[\"remembering\"] == 1 and a[\"kwin_script\"] == \"current\""' "a service that starts later hears about the windows at once"
 ok 'said Doctor "a[\"clipboard\"] == \"on\""' "  and that you copy something, from now on"
@@ -104,17 +104,17 @@ ok 'said Layout "\"Missing App\" in a and \"savestate reopen\" in a"' "  savesta
 bin/savestate reopen > "$T/reopen"
 ok 'grep -qx "Opening: Missing App" "$T/reopen" && grep -q -- "--slice=app.slice --unit=app-missing-[0-9a-f]*.scope gio launch" "$T/systemd-run"' "savestate reopen opens it, in a scope of its own"
 ok_within 15 'said Overview "[x[\"desktop\"] for x in a[\"shared\"]].count(\"Desktop 2, Desktop 3\") == 2"' "  and its window goes where it was"
-ok_within 5 'frozen back' "out of sight (you're on Desktop 1): frozen (once its login time is over)" || cat "$T/log"
+ok_within 8 'frozen back' "out of sight (you're on Desktop 1): frozen, some seconds after it opened"
 goto "$D3"; ok_within 5 'awake back' "Desktop 3: awake"
 goto "$D2"; sleep 1.5; ok 'awake back' "Desktop 2: awake too"
-goto "$D1"; ok_within 5 'frozen back' "Desktop 1: frozen again"
+goto "$D1"; ok_within 5 'frozen back' "Desktop 1: frozen again, soon"
 
 # Rules
 printf 'pinned all-desktops\nsome desktops=2,Desktop,3\n' > "$CONF/rules.txt"; service RulesChanged > /dev/null
 app pinned; app some
 ok_within 15 'said Overview "any(x[\"desktop\"] == \"All desktops\" and x[\"rule\"] for x in a[\"shared\"])"' "all-desktops: the app opens on every desktop"
 ok_within 15 'said Overview "[x[\"desktop\"] for x in a[\"shared\"]].count(\"Desktop 2, Desktop 3\") == 3"' "desktops=2,3: on those"
-sleep 1.5; ok 'awake pinned && frozen some' "  the first is always in sight, the second isn't"
+ok_within 8 'awake pinned && frozen some' "  the first is always in sight, the second isn't"
 bin/savestate rule remove pinned all-desktops
 ok_within 5 'said Overview "not any(x[\"desktop\"] == \"All desktops\" for x in a[\"shared\"])"' "its rule taken away: only on this desktop, at once"
 script 'workspace.activeWindow = win("early");'

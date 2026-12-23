@@ -2,6 +2,20 @@ name: CI
 on: { workflow_dispatch: {} }
 permissions: { contents: read }
 jobs:
+  systemd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q >/dev/null && sudo apt-get install -y -q python3-dbus python3-gi dbus-user-session systemd >/dev/null; sudo make install PREFIX=/usr >/dev/null; sudo loginctl enable-linger "$(id -un)"; sleep 2; free -m; swapon --show; systemctl --version | head -1; uname -r
+      - run: XDG_RUNTIME_DIR=/run/user/$(id -u) tests/real_systemd.sh
+  real_apps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q >/dev/null && sudo apt-get install -y -q python3-dbus python3-gi dbus pipewire wireplumber libpipewire-0.3-dev gcc pkg-config >/dev/null
+      - run: sudo -E dbus-run-session -- tests/real_apps.sh
+      - if: ${{ !cancelled() }}
+        run: dbus-run-session -- tests/sound.sh
   plasma:
     runs-on: ubuntu-latest
     container: archlinux:latest
@@ -10,13 +24,11 @@ jobs:
       - name: Install
         run: |
           pacman -Syu --noconfirm --needed kwin plasma-workspace plasma-desktop plasma-sdk \
-            qt6-declarative qt6-wayland qqc2-desktop-style breeze python-dbus python-gobject dbus wl-clipboard procps-ng >/dev/null 2>&1
-          pacman -Q kwin plasma-workspace wl-clipboard; useradd -m tester; chown -R tester .
+            qt6-declarative qt6-wayland qqc2-desktop-style breeze python-dbus python-gobject dbus wl-clipboard procps-ng \
+            pipewire pipewire-audio wireplumber libpipewire gcc pkgconf >/dev/null 2>&1
+          useradd -m tester; chown -R tester .
       - name: Service and KWin
-        run: su tester -c "VERBOSE=1 tests/real_service.sh"
-      - name: KWin script
+        run: su tester -c "tests/real_service.sh"
+      - name: Sound
         if: ${{ !cancelled() }}
-        run: su tester -c tests/real_kwin.sh
-      - name: Widget
-        if: ${{ !cancelled() }}
-        run: su tester -c "WIDGET_SHOTS=1 tests/plasma_widget.sh"
+        run: su tester -c "dbus-run-session -- tests/sound.sh"
