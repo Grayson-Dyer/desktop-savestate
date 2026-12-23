@@ -8,6 +8,10 @@
 #   swap-after=10m    move it to swap once it has been frozen this long, RAM needed or not
 #   freeze-after=5m   when you leave its desktop, wait this long before freezing it
 #                     (instead of the usual 2 seconds), e.g. so a chat app still rings
+#   all-desktops      open its windows on every desktop (Meta+Shift+K writes this)
+#   desktops=1,3      open its windows on these desktops: numbers, or names without spaces
+#   freeze-minimized  freeze it while all its windows are minimized, also on this desktop:
+#                     for an app on every desktop, which otherwise never freezes
 #
 # Times: 30s, 5m, 1h, or plain seconds. When several lines match an app, they all count
 # and later ones win. App names: see the APP column of "savestate why".
@@ -16,3 +20,4 @@
 # code        keep-in-ram
 # floorp      swap-first
 # thunderbird freeze-after=10m
+# claude      all-desktops freeze-minimized

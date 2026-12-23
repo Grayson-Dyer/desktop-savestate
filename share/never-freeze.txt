@@ -1,8 +1,8 @@
 # Desktop Save States: apps that are NEVER frozen.
-# One word per line, matched (case-insensitive) against the app's scope name.
-# See current names with:  systemctl --user list-units --type=scope
-# Tip: to keep one window running without listing it here, pin it to every
-#      desktop: right-click its title bar > Move to Desktop > All Desktops.
+# One word per line, matched (case-insensitive) against the app's name: see the APP
+# column of "savestate why". (obs means OBS Studio, not Obsidian.)
+# Tip: to keep an app running without listing it here, press Meta+K in it (until it
+#      closes), or Meta+Shift+K to have it on every desktop.
 vesktop
 discord
 steam

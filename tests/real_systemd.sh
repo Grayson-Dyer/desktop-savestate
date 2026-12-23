@@ -54,7 +54,7 @@ ok_within 5 '! ls -d "$ROOT"/savestate.slice/savestate-swap-*.scope' "  and the 
 ok 'stopped' "frozen still"; launch app-hog-2.scope 1; ok_within 5 '! stopped' "opened again: systemd says so, and the frozen one is woken"
 ok 'jour | grep -q "^wake   app-hog-1.scope  (you launched hog again)"' "  and the log says why"
 report true > /dev/null; ok '! stopped' "back in sight: it runs, with its memory from swap"
-report false > /dev/null; ok_within 3 'stopped' "away: frozen again"
+report false > /dev/null; ok_within 12 'stopped' "away: frozen again, a few seconds after it was woken"
 
 chromium_app() {   # chromium_app NAME COMMAND...: an app that splits itself over two units
   local name=$1 unit="app-$1\\x2dapp@77.service" main scope
@@ -69,11 +69,15 @@ chromium_app() {   # chromium_app NAME COMMAND...: an app that splits itself ove
   used() { cat "$S/$scope/cpu.stat" "$S/$unit/cpu.stat" | awk '/^usage_usec/ { n += $2 } END { print n }'; }
   see true; sleep 1; local a b; a=$(used); sleep 1; b=$(used)
   ok "[ $((b - a)) -gt 1000 ]" "  in sight: it uses the CPU ($(((b - a) / 1000)) ms in a second)"
-  see false; ok_within 4 'grep -q "frozen 1" "$S/'"$scope"'/cgroup.events" && grep -q "frozen 1" "$S/'"${unit//\\/\\\\}"'/cgroup.events"' "  out of sight: both units are frozen"
+  see false; ok_within 4 'grep -q "frozen 1" "$S/$scope/cgroup.events"' "  out of sight: frozen"
+  # (recent Chromes take their helpers along to the scope; only their crash handlers stay)
+  if tr '\0' '\n' < <(sed 's#.*#/proc/&/cmdline#' "$S/$unit/cgroup.procs" | xargs cat) | grep -q -- '^--type='; then
+    ok 'grep -q "frozen 1" "$S/$unit/cgroup.events"' "  and so is the unit it was started in, with its pages"
+  fi
   sleep 0.5; a=$(used); sleep 1; b=$(used); ok "[ $((b - a)) = 0 ]" "  none of it uses the CPU any more ($((b - a)) us in a second)"
-  ok_within 40 'jour | grep -q "^swap   '"$scope"'"' "  its memory moves to swap"
+  ok_within 40 'jour | grep -qF "swap   $scope"' "  its memory moves to swap"
   ok 'busctl --user --json=short call local.savestate /local/savestate local.savestate Explain | grep -q "FROZEN"' "  and savestate why knows it"
-  see true; ok_within 3 'grep -q "frozen 0" "$S/'"$scope"'/cgroup.events" && grep -q "frozen 0" "$S/'"${unit//\\/\\\\}"'/cgroup.events"' "  back: all of it runs"
+  see true; ok_within 3 'grep -q "frozen 0" "$S/$scope/cgroup.events" && grep -q "frozen 0" "$S/$unit/cgroup.events"' "  back: all of it runs"
   systemctl --user stop "$unit" "$scope" 2>/dev/null
 }
 if command -v Xvfb >/dev/null; then

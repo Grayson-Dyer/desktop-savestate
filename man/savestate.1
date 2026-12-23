@@ -1,11 +1,12 @@
-.TH SAVESTATE 1 "2026-12-20" "desktop\-savestate 1.5.3" "User Commands"
+.TH SAVESTATE 1 "2026-12-22" "desktop\-savestate 1.6.0" "User Commands"
 .SH NAME
 savestate \- freeze apps on KDE virtual desktops you are not using, resume them exactly where they were
 .SH SYNOPSIS
 .B savestate
 .RI [ command ]
 .PP
-Shortcut: \fBMeta+K\fR on any window toggles \(lqkeep this app running\(rq.
+Shortcuts: \fBMeta+K\fR on any window toggles \(lqkeep this app running\(rq,
+\fBMeta+Shift+K\fR \(lqthis app on every desktop\(rq.
 .SH DESCRIPTION
 \fBDesktop Save States\fR turns every KDE Plasma virtual desktop into a save slot.
 When you switch away from a desktop, the apps on it are paused after a short delay:
@@ -37,7 +38,8 @@ An app is frozen only when \fBall\fR of these are true:
 It has at least one window.
 .IP 2. 4
 None of its windows (including menus, popups and overlays) is on the desktop you are
-on, and none is pinned to all desktops.
+on, and none is pinned to all desktops. (Minimized windows don't count if the app has a
+\fBfreeze\-minimized\fR rule, see \fBAPP RULES\fR.)
 .IP 3. 4
 It is not on your never\-freeze list (\fBsavestate exclude\fR) and you have not
 pressed \fBMeta+K\fR on it.
@@ -46,7 +48,11 @@ It is not part of the desktop itself (Plasma shell, KWin, Xwayland, audio, porta
 similar are always protected, even if one was started from inside an app).
 .IP 5. 4
 You have been away from its desktop longer than the freeze delay (2 seconds by default),
-so quickly flicking between desktops never freezes anything.
+so quickly flicking between desktops never freezes anything. Apps opened by a login get 20
+seconds first, to open all their windows.
+.IP 6. 4
+Nothing has been asked of it in the last few seconds, and what you last copied isn't in it
+(see \fBWHEN A FROZEN APP IS NEEDED\fR).
 .PP
 Everything else keeps running normally. Background programs with no window (system
 services, tray\-only apps, autostart scripts) are never frozen.
@@ -56,6 +62,9 @@ count as one. A script started from a terminal belongs to that terminal; Minecra
 belongs to the launcher that started it. If one program has windows on several desktops
 (one Floorp, VS Code or Obsidian with windows on Desktop 1 and 2) it keeps running while
 you are on any of them. See \fBFLOORP\fR for giving each desktop its own browser.
+.PP
+If each of your screens shows a desktop of its own (a KWin setting, off by default), an app
+with a window on either of the desktops in sight keeps running.
 .SH COMMANDS
 .TP
 .B savestate
@@ -100,7 +109,12 @@ Edit the rules for single apps (see \fBAPP RULES\fR). They apply as soon as you 
 Add or remove one setting for one app in the rules file without opening an editor, e.g.
 \fBsavestate rule add code keep\-in\-ram\fR. Adding replaces a setting of the same kind
 for that app; removing needs only the kind (\fBswap\-after\fR, not \fBswap\-after=10m\fR).
-The panel widget's \(lqKeep in RAM\(rq button uses this.
+The panel widget's buttons and Meta+Shift+K use this.
+.TP
+.B savestate reopen
+After a crash, or a sleep the computer didn't wake up from: open the apps that were open
+then and aren't now, on the desktops they were on. Plasma reopens most of them by itself;
+if some are missing, a notification offers the same.
 .TP
 .B savestate settings
 Edit the settings (see \fBSETTINGS\fR); the service restarts when you save.
@@ -131,7 +145,8 @@ Turn it back on after \fBsavestate off\fR: undoes each step and starts it again.
 Check that everything is installed and working: the package, which \fBsavestate\fR runs,
 leftovers of the old script install, the service, the KWin script (loaded, and new enough
 to remember desktops), desktop memory and what happened to the restore at this login,
-logout and shutdown detection, and whether Plasma reopens apps at login. Ends with this
+logout, shutdown and sleep detection, whether Plasma reopens apps at login, and whether the
+computer can wake up from hibernation. Ends with this
 boot's restore and logout log. Paste its output when reporting a problem.
 .TP
 .B savestate trace
@@ -200,6 +215,18 @@ Move it to swap once it has been frozen this long, whether RAM is needed or not.
 When you leave its desktop, wait this long before freezing it, instead of
 \fBSAVESTATE_FREEZE_DELAY\fR: a chat app can still ring for a while, a download can
 finish.
+.TP
+.B all\-desktops
+Open its windows on every desktop (and put the ones that are open there). \fBMeta+Shift+K\fR
+and the panel widget write this rule. An app that's on every desktop never freezes, unless
+it has a \fBfreeze\-minimized\fR rule too and is minimized.
+.TP
+.BI desktops= 1,3
+Open its windows on these desktops: numbers (1 is the first), or names without spaces.
+.TP
+.B freeze\-minimized
+Freeze it while all its windows are minimized or on other desktops, even if they're
+minimized on the desktop you're on. It runs again when you bring one back.
 .PP
 Times are like \fB30s\fR, \fB5m\fR, \fB1h\fR, or plain seconds. When several lines match an
 app they all count, and later lines win. Example:
@@ -208,8 +235,13 @@ app they all count, and later lines win. Example:
 code        keep\-in\-ram
 floorp      swap\-first
 thunderbird freeze\-after=10m
+claude      all\-desktops freeze\-minimized
 .EE
 .RE
+.PP
+Windows opened by one of the last three rules can still be moved elsewhere for a while;
+they're back where the rule says when the app opens next. Every copy of Floorp has the same
+name, so a rule can't tell one desktop's Floorp from another's.
 .PP
 Unknown settings are named in \fBsavestate log\fR. Apps on the never\-freeze list are
 never frozen, whatever their rules say.
@@ -231,7 +263,11 @@ past which frozen apps move to swap;
 every app whose windows are all on other desktops: frozen for how long, moving to swap or
 in swap (and how much of it), or why it isn't frozen (kept running, on the never\-freeze
 list, freezing paused, about to freeze). Point at an app for its buttons: keep it running
-until it closes (like Meta+K) and keep it in RAM (a \fBkeep\-in\-ram\fR rule).
+until it closes (like Meta+K), keep it in RAM (a \fBkeep\-in\-ram\fR rule), or have it on
+every desktop (like Meta+Shift+K);
+.IP \(bu 2
+the apps on several desktops, with a button to have one only on this desktop again, or on
+every desktop always.
 .PP
 Middle\-click the icon, or choose \fBShow details\fR from its menu, to keep the details
 open. On the desktop instead of a panel they're shown all the time.
@@ -242,7 +278,7 @@ for when they open, then every 2 seconds while they're open (every 15 on the des
 After an update it changes once Plasma restarts (log out and back in, or
 \fBsystemctl \-\-user restart plasma\-plasmashell\fR). If it isn't listed yet, log out and
 back in once.
-.SH KEYBOARD SHORTCUT
+.SH KEYBOARD SHORTCUTS
 .TP
 .B Meta+K
 Toggle \(lqkeep running\(rq for the app whose window is focused. A notification says
@@ -250,6 +286,11 @@ Toggle \(lqkeep running\(rq for the app whose window is focused. A notification 
 desktops. It resets when you close the app, so the next launch is back to normal.
 Change the key in System Settings \(-> Shortcuts \(-> KWin \(->
 \(lqDesktop Save States: keep this app running\(rq.
+.TP
+.B Meta+Shift+K
+Put the app whose window is focused on every desktop, now and whenever it opens, or (again)
+only on this one. It writes or removes an \fBall\-desktops\fR rule (see \fBAPP RULES\fR); for
+a desktop's own Floorp only its open windows change. A message on screen says which.
 .TP
 .B Meta+Shift+P
 Let screenshots and screen recordings see private desktops for now, or hide them again
@@ -320,11 +361,22 @@ Desktop 1 windows. So the setup also puts \fBfloorp\fR on Plasma's Ignored appli
 (System Settings \(-> Session \(-> Desktop Session); Floorp still closes normally at
 logout, and Desktop Save States reopens every desktop's Floorp (see \fBRESTORING AFTER A
 RESTART\fR). \fBsavestate floorp\-undo\fR takes it off the list again.
-.SH APPS THAT RUN ONLY ONE COPY
+.SH WHEN A FROZEN APP IS NEEDED
 Browsers, VS Code, Obsidian, System Settings and many others hand new windows to their
 running copy. If that copy is frozen on another desktop and you launch the app again, it
 is woken for a few seconds so the new window opens on the desktop you are on, then
-follows the normal rules again.
+follows the normal rules again. The same happens when you click a frozen app's icon in the
+system tray or use its menu there, when another program hands it a file or link to open, and
+when you close it from the task manager.
+.PP
+\fBCopy and paste.\fR What you copy stays with the app you copied it in, which hands it over
+when you paste. If that app were frozen, the app you paste in would wait for it. So it keeps
+running for 5 minutes after you copied something in it (\fBSAVESTATE_PASTE_FOR\fR), or until
+you copy something else. KWin says that you copied something; what it is, is never looked at.
+.PP
+\fBPassword prompts\fR (admin rights, KDE's wallet, SSH and GPG keys) show on every desktop: an
+app that waits for one looks stuck, and the prompt could be on a desktop you have left. Turn
+this off with \fBSAVESTATE_PROMPTS_EVERYWHERE=0\fR.
 .SH GAMES
 .IP \(bu 2
 Steam is on the never\-freeze list, and games started by Steam run inside Steam, so
@@ -461,16 +513,17 @@ On Wayland, Plasma reopens your apps after a restart but puts every window on on
 desktop, because most apps do not tell it where they were. Desktop Save States fills
 that gap (\(lqdesktop memory\(rq):
 .IP \(bu 2
-It remembers which desktop every window is on (including windows pinned to all
-desktops), in \fI~/.config/desktop\-savestate/layout.json\fR. A window that opens on
-all desktops (a KWin window rule, or the app's own choice) stays there.
+It remembers which desktops every window is on (one, several or all of them), in
+\fI~/.config/desktop\-savestate/layout.json\fR. A window that opens on
+all desktops (a rule, or the app's own choice) stays there.
 .IP \(bu 2
 For a minute and a half after you log in, every window Plasma reopens is moved back to
 the desktop it was on. Windows are matched by app and title. A window that shows only
 the app's name (a browser before its page is back) waits for its real title; windows
 that still can't be told apart are placed in their old order and corrected as soon as
 each shows its real title. The usual freezing then pauses whatever is not on your
-desktop. This only happens right after a login: when the service starts later (an
+desktop. An app that takes longer to show its first window gets up to ten minutes. All this
+only happens right after a login: when the service starts later (an
 update, \fBsavestate start\fR), windows stay where they are.
 .IP \(bu 2
 With per\-desktop Floorp, every Floorp that was open comes back once, Desktop 1's
@@ -482,6 +535,11 @@ all. Copies also reopen their tabs when you start them yourself (a line in each 
 .IP \(bu 2
 When you log out, restart or shut down, everything is unfrozen first so apps can save
 their state and close normally, and the layout is saved.
+.IP \(bu 2
+If a session ends without that (a crash, or a sleep the computer didn't wake up from), your
+next login still starts from what was open then. Plasma's own list of apps to reopen may be
+older, so when apps are missing half a minute after such a login, a notification offers to
+open them on their desktops, and so does \fBsavestate reopen\fR.
 .PP
 Apps only come back if Plasma reopens them: System Settings \(-> Session \(-> Desktop
 Session \(-> \(lqOn login, launch apps that were open\(rq. Windows of apps that are not
@@ -490,6 +548,11 @@ of an app that had a window on another desktop last time (a second terminal, say
 be taken for that window and moved there. Turn desktop memory off with
 \fBSAVESTATE_RESTORE_LAYOUT=0\fR (\fBsavestate settings\fR).
 .SH SLEEP, HIBERNATE AND REBOOTS
+Right before the computer sleeps or hibernates, Desktop Save States saves which desktops
+your windows are on, and has Plasma note which apps are open: a fraction of a second, for
+which the system waits. If the computer doesn't wake up to this session again, the next login
+brings back what was open (see \fBRESTORING AFTER A RESTART\fR).
+.PP
 \fBSleep\fR keeps everything in RAM, frozen apps included. \fBHibernate\fR
 (\fBsystemctl hibernate\fR, or Hibernate in the power menu) writes everything to disk and
 restores every desktop and every frozen app at the next boot; it needs a disk swap
@@ -497,13 +560,23 @@ partition or file about as large as the RAM in use. A normal reboot or shutdown 
 frozen apps like any other running program; see \fBRESTORING AFTER A RESTART\fR for
 how windows get back to their desktops. Apps that compute on the GPU (CUDA and
 similar) often do not survive sleep or hibernation cleanly: let GPU jobs finish, or close
-them, first.
+them, first. \fBsavestate doctor\fR has a \(lqhibernation\(rq line: it knows the usual reason
+an NVIDIA computer can't wake up from it (the driver already loaded by the boot image), and
+shows the kernel's words if the last one couldn't be resumed.
 .SH SETTINGS
 \fI~/.config/desktop\-savestate/settings.conf\fR (edit with \fBsavestate settings\fR):
 .TP
 .B SAVESTATE_FREEZE_DELAY=2
 Seconds after an app's last window leaves your desktop before it is frozen. Gives apps
 time to close menus and fullscreen transitions. Unfreezing is always instant.
+.TP
+.B SAVESTATE_PASTE_FOR=300
+Seconds an app you copied something in keeps running after the copy, so you can paste it (see
+\fBWHEN A FROZEN APP IS NEEDED\fR). 0: freeze it anyway; pasting then waits until you go back
+to it.
+.TP
+.B SAVESTATE_PROMPTS_EVERYWHERE=1
+Show password prompts on every desktop. 0 turns this off.
 .TP
 .B SAVESTATE_SWAP_WHEN=low\-ram
 When frozen apps' memory moves to swap: \fBlow\-ram\fR, only when free RAM drops below
@@ -577,7 +650,10 @@ The panel widget.
 All the room the system allows for open files on your session's message bus.
 .TP
 .I /usr/lib/desktop\-savestate/
-The background service and the Floorp setup helper.
+The background service and its helpers.
+.TP
+.I /usr/lib/systemd/user/savestate.slice
+The group in which frozen apps are moved to swap: it gets the CPU time nothing else wants.
 .TP
 .I /usr/share/kwin/scripts/desktop\-savestate/
 The KWin script (enabled by default; listed in System Settings \(-> Window Management
@@ -627,6 +703,10 @@ the log at the end shows a \(lqplace\(rq line for every window it moved). Also c
 Plasma reopens apps at login (see \fBRESTORING AFTER A RESTART\fR) and that
 \fBsavestate layout\fR lists your windows before you restart.
 .TP
+Some apps didn't come back after a crash or a failed hibernation
+Run \fBsavestate reopen\fR. \fBsavestate doctor\fR says on its \(lqhibernation\(rq line whether
+this computer can wake up from it.
+.TP
 The whole desktop went black, with only a text cursor
 The session's message bus stopped and took the session with it. \fBjournalctl \-\-user
 \-u dbus\-broker\fR shows why; \(lqToo many open files\(rq means it ran out of open files
@@ -647,7 +727,8 @@ profile. \fBsavestate doctor\fR shows where they go on its \(lqLinks\(rq line;
 Voices cut out, audio sounds robotic, or people drop from a game you host
 Run \fBsavestate trace\fR during a session where it happens, press Enter each time it
 does, and report the file it writes. A frozen app that keeps its audio open can make
-other audio stutter; the report names such apps. To rule Desktop Save States out
+other audio stutter (since 1.6 it's taken off the sound card before it freezes); the report
+names such apps. To rule Desktop Save States out
 entirely, run \fBsavestate off\fR before a session (and \fBsavestate on\fR after).
 .TP
 "Old home\-folder install found"

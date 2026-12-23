@@ -53,7 +53,19 @@ post_upgrade() {
       /usr/bin/python3 -I /usr/lib/desktop-savestate/savestate-floorp-setup --relink'
   done
   _kwin
-  echo "==> Desktop Save States updated and restarted (switch desktops once to re-freeze)."
+  echo "==> Desktop Save States updated and restarted."
+  if [ "$(vercmp "$2" 1.6.0)" -lt 0 ]; then
+    cat <<'MSG'
+==> New in 1.6:
+==>   - Meta+Shift+K puts the app you're in (Vesktop, Claude...) on every desktop, now and
+==>     whenever it opens; again: only on this one. More such rules: savestate rules
+==>   - Discord, VS Code, Claude, Chrome and the like now freeze completely: until now
+==>     only a small part of them did.
+==>   - Your windows are saved before sleep and hibernation. If the computer doesn't wake
+==>     up, your next login brings them back; savestate reopen opens what's missing.
+==>   - savestate doctor says whether this computer can wake up from hibernation.
+MSG
+  fi
   if [ "$(vercmp "$2" 1.5.2)" -lt 0 ]; then
     cat <<'MSG'
 ==> 1.5.2: your session's message bus gets all the room for open files the system allows

@@ -48,6 +48,10 @@ using, and it never kills or restarts anything.
   pinned windows, background services, or any part of the desktop itself.
 - **Meta+K:** keep the app you're looking at running on other desktops, for calls,
   downloads, servers and online games.
+- **Apps on every desktop:** <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> puts the app
+  you're looking at (a chat app, an assistant, a music player) on every desktop, now and
+  whenever it opens. Rules can put one on just some desktops, or let it freeze while it's
+  minimized. Password prompts show on every desktop too, so nothing waits for one you can't see.
 - **Private desktops:** `savestate private on` keeps a desktop's windows out of
   screenshots and screen recordings (Spectacle, OBS, Discord and browser screen sharing).
   <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> lets recordings see them for a moment, and
@@ -61,11 +65,15 @@ using, and it never kills or restarts anything.
   It costs nothing while you don't look at it: no polling, no programs started.
 - **One browser per desktop:** `savestate floorp-setup` gives each desktop its own Floorp,
   so each one pauses on its own, and links from other apps open in the one you're on.
-- **Handles single-copy apps:** launching an app whose running copy is paused elsewhere
-  wakes it, so the new window opens where you are.
+- **Wakes apps when they're needed:** launch an app whose running copy is paused elsewhere,
+  click its tray icon, open a file in it or close it from the task manager, and it wakes to
+  do it. What you copied in an app can still be pasted after you leave its desktop.
 - **Desktop memory:** after a restart, the windows Plasma reopens go back to the desktop
-  they were on (Plasma on Wayland normally piles them all onto one), and per-desktop Floorp
-  copies come back on their own desktops with their tabs.
+  they were on (Plasma on Wayland normally piles them all onto one), or to all the desktops
+  they were on, and per-desktop Floorp copies come back on their own with their tabs.
+- **Survives a bad night:** your windows are saved before the computer sleeps or
+  hibernates. If it never wakes up, or the session crashes, your next login brings back
+  what was open then, and `savestate reopen` opens whatever Plasma missed.
 - **Explains itself:** `savestate why` tells you, app by app, why something is or isn't
   paused.
 - **Safe by design:** everything is unfrozen whenever the service stops, updates or is
@@ -139,8 +147,9 @@ optional.
 | `savestate pause` / `resume` | Turn pausing off for a while / back on (or click the widget) |
 | `savestate thaw-all` | Emergency: unfreeze everything now |
 | `savestate exclude` | Edit the never-freeze list |
-| `savestate rules` | Rules for single apps (keep in RAM, swap first, freeze later) |
+| `savestate rules` | Rules for single apps (keep in RAM, swap first, freeze later, on every desktop) |
 | `savestate settings` | Change the freeze delay and when apps move to swap |
+| `savestate reopen` | After a crash, or a sleep the computer didn't wake up from: open the apps that aren't back |
 | `savestate log` | Watch it work, live |
 | `savestate start` | Start it now and check it's running |
 | `savestate doctor` | Check that everything is set up and working |
@@ -149,6 +158,7 @@ optional.
 | `savestate private on` / `off` | Keep the desktop you're on (or one by number) out of screenshots and screen recordings, or not |
 | `savestate floorp-setup` / `floorp-undo` | One Floorp per desktop / back to one |
 | <kbd>Meta</kbd>+<kbd>K</kbd> | Keep the focused app running on other desktops (toggle) |
+| <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | The focused app on every desktop, now and whenever it opens (toggle) |
 | <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Let screenshots and recordings see private desktops for now, or hide them again |
 
 Full manual: `man savestate`.
@@ -159,7 +169,7 @@ An app is paused only when **all** of these are true:
 
 1. It has at least one window.
 2. None of its windows (menus and popups included) is on your current desktop or pinned to
-   all desktops.
+   all desktops. (With a `freeze-minimized` rule, minimized ones don't count.)
 3. It isn't on your never-freeze list and you haven't pressed Meta+K on it.
 4. It isn't part of the desktop itself (Plasma, KWin, Xwayland, audio and portals are
    always protected).

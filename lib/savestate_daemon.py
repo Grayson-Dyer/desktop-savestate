@@ -148,7 +148,7 @@ BUS_FILES_ALERT = 8192
 # the service notes the most it sees and who holds them, in the log and `savestate doctor`.
 # A program leaking connections is what used up those open files.
 BUS_CROWDED = 300
-VERSION = "1.5.3"
+VERSION = "1.6.0"
 BUS_NAME = "local.savestate"
 OBJ_PATH = "/local/savestate"
 CLI = os.environ.get("SAVESTATE_CLI", "/usr/bin/savestate")
@@ -1049,15 +1049,24 @@ def main_program(name):
 def on_systemd(owner):
     """The systemd user manager is on the message bus (or not, or it's another one now): it
     tells us about new units if we ask it to."""
-    if bool(owner) != report["watch_launches"]:
-        report["watch_launches"] = bool(owner)
+    if not owner:
+        GLib.timeout_add_seconds(10, _no_systemd)      # (it may only be on its way)
+        report["watch_launches"] = None
+    elif not report["watch_launches"]:
+        report["watch_launches"] = True
         changed()
-        if not owner:
-            log("[warn] can't see apps being opened (systemd isn't on the session bus): opening a "
-                "frozen app again won't wake it")
     if owner:
         session_bus.call_async("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                                "org.freedesktop.systemd1.Manager", "Subscribe", "", (), None, None)
+
+
+def _no_systemd():
+    if report["watch_launches"] is None:
+        report["watch_launches"] = False
+        changed()
+        log("[warn] can't see apps being opened (systemd isn't on the session bus): opening a "
+            "frozen app again won't wake it")
+    return GLib.SOURCE_REMOVE
 
 
 def on_unit_new(unit_id, _path=None):
