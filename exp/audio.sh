@@ -1,6 +1,7 @@
 #!/bin/bash
 # What a frozen (stopped) app that plays sound straight through PipeWire does to other apps' sound
-W=$(mktemp -d); cd "$W" || exit 1
+SRC=$PWD/exp/rtplay.c; W=$(mktemp -d); cd "$W" || exit 1
+gcc -O1 -o rtplay "$SRC" $(pkg-config --cflags --libs libpipewire-0.3) -lm || exit 1
 export HOME=$W/home XDG_RUNTIME_DIR=$W/run PIPEWIRE_RUNTIME_DIR=$W/run; mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 run
 pipewire > pw.log 2>&1 & P1=$!
 sleep 0.7; wireplumber > wp.log 2>&1 & P2=$!
@@ -33,7 +34,7 @@ if mode == "unlink":
         if o["type"].endswith(":Link") and o["info"]["output-node-id"] in nodes: print("  ", run("pw-cli", "destroy", str(o["id"])))
 PY
 pw-play --target testsink a.wav & A=$!
-pw-play --target testsink b.wav & B=$!
+./rtplay 1000 & B=$!
 sleep 1
 pw-record --target testsink -P '{ stream.capture.sink=true }' --rate 48000 --channels 2 --format s16 rec.wav & R=$!
 sleep 2
@@ -45,7 +46,7 @@ pw-play --target testsink c.wav & C=$!      # another app starts a sound meanwhi
 sleep 1.5; timeout 2 pw-top -b -n 2 2>/dev/null | tail -6
 sleep 1; kill -CONT $B
 [ "$1" = hide ] && python3 tool.py show $B
-sleep 1.5; pw-link -l | grep -A4 "^testsink:playback_FL"
+sleep 1.5; pw-dump | python3 -c 'import json,sys; [print(o["id"], o["info"]["props"].get("application.name"), o["info"]["props"].get("application.process.binary"), o.get("permissions")) for o in json.load(sys.stdin) if o["type"].endswith(":Client")]' | head -8; pw-link -l | grep -A4 "^testsink:playback_FL"
 sleep 1.5; kill $C; kill -INT $R; sleep 0.5; kill $A $B; kill $P2 $P1; wait 2>/dev/null
 cat > power.py <<'PY'
 import wave, struct, math
