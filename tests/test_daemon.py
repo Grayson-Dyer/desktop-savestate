@@ -1297,6 +1297,14 @@ skid = int(steam.stdout.readline()); smain = d.parent_of(skid)
 unit(f"app-org.chromium.Chromium-{smain}.scope", [smain]); unit("app-steam@1.service", [steam.pid, skid])
 assert d.kin_of(f"app-org.chromium.Chromium-{smain}.scope") == [], "Steam isn't a piece of its browser"
 steam.stdin.close(); steam.wait(); steam.stdout.close()
+# ...and two apps started by one script (they share an Electron, too) aren't pieces of each other
+two = _sp.Popen(["bash", "-c", f"{sys.executable} -c \"{SLEEP % 1}\" < /dev/fd/9 & {sys.executable} -c \"{SLEEP % 1}\" < /dev/fd/9 & wait"],
+                stdout=_sp.PIPE, stdin=_sp.PIPE, text=True, preexec_fn=lambda: os.dup2(0, 9), pass_fds=(9,))
+k1, k2 = int(two.stdout.readline()), int(two.stdout.readline()); m1, m2 = d.parent_of(k1), d.parent_of(k2)
+for m in (m1, m2): unit(f"app-org.chromium.Chromium-{m}.scope", [m])
+unit("app-both@1.service", [two.pid, k1, k2]); assert m1 != m2 and d.parent_of(m1) == d.parent_of(m2) == two.pid
+assert [d.kin_of(f"app-org.chromium.Chromium-{m}.scope") for m in (m1, m2)] == [[], []], "the other one's pages would freeze with it"
+two.stdin.close(); two.wait(); two.stdout.close()
 # one that only has the name Electron apps share goes by its window class
 unit(f"app-org.chromium.Chromium-{main_}.scope", [main_]); shutil.rmtree(os.path.join(tmp, HOME_UNIT)); unit(SCOPE, [main_, kid1, kid2])
 _real_open(d.EXCLUDE_FILE, "w").write("vesk\n"); _real_open(d.RULES_FILE, "w").write("")
@@ -1409,8 +1417,15 @@ n = len(said()); upd6([win(802, True, "tiny")]); finish_children(); assert len(s
 # a service that ended in the middle: the next one (or savestate thaw-all) puts it back
 os.makedirs(d.SOUND_DIR, exist_ok=True); _real_open(os.path.join(d.SOUND_DIR, "app-x-1.scope"), "w").close()
 d.sound_back(); assert said()[n:] == ["back app-x-1.scope"]; shutil.rmtree(d.SOUND_DIR)
-d.SOUND_TOOL = "/nonexistent/tool"; upd6([TINY]); assert fz("app-tiny-3.scope") == "1", "no such tool: frozen anyway"
-upd6([]); player.kill(); player.wait(); player.stdout.close(); os.remove(os.path.join(tmp, "app-tiny-3.scope", "cgroup.threads"))
+# it can't be taken off the sound card: frozen, it would hold up all other sound, so it runs on
+_real_open(tool, "w").write(f"#!/bin/sh\necho $1 $(basename $2) >> {calls}\nexit 1\n"); n = len(said())
+upd6([TINY]); finish_children(); upd6([TINY]); assert fz("app-tiny-3.scope") == "0" and not child_watches and len(said()) == n + 1, "asked once"
+assert "frozen, it would hold up all other sound" in d.explain() and any("keeps running: it couldn't be taken off" in l for l in logs)
+assert json.loads(d.SaveState().Overview())["apps"][0]["why"] == "Frozen, it would hold up all other sound"
+upd6([win(802, True, "tiny")]); assert not d.sound and not child_watches, "nothing to put back"
+upd6([TINY]); finish_children(); assert len(said()) == n + 2, "tried again the next time"
+d.SOUND_TOOL = "/nonexistent/tool"; upd6([win(802, True, "tiny")]); upd6([TINY]); assert fz("app-tiny-3.scope") == "0", "nothing to do it with"
+upd6([]); assert not d.sound; player.kill(); player.wait(); player.stdout.close(); os.remove(os.path.join(tmp, "app-tiny-3.scope", "cgroup.threads"))
 print("sound out of the way OK")
 
 # --- 1.6: sleep, and logging in after a session that broke off -------------------------------

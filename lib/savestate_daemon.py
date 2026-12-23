@@ -179,7 +179,7 @@ FLOORP_CONF = os.path.join(CONF_DIR, "floorp.conf")
 FLOORP_SCOPE_RE = re.compile(r"^app-floorp-desktop-(\d+)-")
 FLOORP_CLASSES = ("floorp", "one.ablaze.floorp")
 KEPT_FILE = os.path.join(RUN_DIR, "desktop-savestate.kept")     # Meta+K, for a service restart
-# Taking a frozen app's sound out of PipeWire's way, and back (see hush())
+# Taking a frozen app's sound off the sound card, and back (see want_sound())
 SOUND_TOOL = os.environ.get("SAVESTATE_SOUND", "/usr/lib/desktop-savestate/savestate-sound")
 SOUND_DIR = os.path.join(RUN_DIR, "desktop-savestate-sound")
 PROMPTS_EVERYWHERE = os.environ.get("SAVESTATE_PROMPTS_EVERYWHERE", "1").strip() not in ("0", "no", "false")
@@ -275,12 +275,12 @@ report = {"kwin_script": "not heard from yet", "restore": "waiting for KWin", "s
 # What the KWin script should know: which apps go on every desktop (rules.txt)... with a
 # number it repeats in its reports, so it's told again only when something changed
 script_news = {"heard": int(time.time()), "told": None}
-# Apps whose sound is being taken out of PipeWire's way, or put back: scope name ->
-# {"now": "on" or "off", "want": the same, "busy": a helper is at it, "pids"}
+# Apps whose sound is taken off the sound card, or on its way: scope name -> {"on": is it on
+# the sound card, "want": should it be, "busy": a helper is at it, "stuck": it couldn't}
 sound = {}
-# The clipboard: when you last copied something (monotonic), the process it's in, the windows
-# you used last [(pid, when)], and the connection that tells us (see ClipboardWatch)
-clip = {"at": -1e9, "scope": None, "used": [], "watch": None}
+# The clipboard: when you last copied something (monotonic), the app it's in (None: not known
+# yet, "?": none of ours), and the connection that tells us (see ClipboardWatch)
+clip = {"at": -1e9, "scope": None, "watch": None}
 # Going to sleep: logind waits for this file to close, the time it started, the helper
 sleep_lock = [None]
 asleep = {"since": None, "timer": 0}
@@ -663,7 +663,8 @@ def all_belongs_to(unit, main, own):
     while p > 1 and p not in above:
         above.add(p)
         p = parent_of(p)
-    folder = os.path.dirname((program_of(main) or ("",))[0])
+    program = program_of(main) or ("", "")
+    folder = os.path.dirname(program[0])
     for pid in inside:
         if pid in above:
             if os.path.basename((program_of(pid) or ("",))[0]) in SHELLS:
@@ -674,9 +675,13 @@ def all_belongs_to(unit, main, own):
             pid, parent = parent, parent_of(parent)
         if parent and scope_of(parent) == own:
             continue                           # the app started it
-        if parent in inside or not folder or os.path.dirname((program_of(pid) or ("",))[0]) != folder:
+        if parent in inside or scope_of(parent):
+            return False                       # (something else did, like another app in there)
+        # Left: what let go of the app, like its crash handler, if it's from the app's folder.
+        # (Apps can share an Electron: not another one's, then)
+        exe, what = program_of(pid) or ("", "")
+        if not folder or os.path.dirname(exe) != folder or (what and what != program[1]):
             return False
-        # (left: something from the app's own folder that let go of it, like its crash handler)
     return bool(inside)
 
 
@@ -1779,8 +1784,9 @@ def swap_text():
 
 
 # ---------------------------------------------------------------------------
-# Sound: an app that plays through PipeWire itself is taken off the sound card before it
-# freezes, or everything else you hear would stutter (savestate-sound says why, and how)
+# Sound: an app that uses PipeWire itself is taken off the sound card (and the microphone)
+# before it freezes, or everything else you hear would stutter (savestate-sound says why,
+# and how). One that can't be taken off keeps running.
 # ---------------------------------------------------------------------------
 
 def plays_itself(name):
@@ -1812,10 +1818,15 @@ def want_sound(name, on):
     if state is None:
         if on or not plays_itself(name):
             return True
-        state = sound[name] = {"on": True, "want": True, "busy": False}
+        state = sound[name] = {"on": True, "want": True, "busy": False, "stuck": False}
     state["want"] = on
     move_sound(name)
     return state["on"] == on and not state["busy"]
+
+
+def sound_stuck(name):
+    """Does this app stay awake because its sound couldn't be taken off the sound card?"""
+    return name in sound and sound[name]["stuck"]
 
 
 def move_sound(name):
@@ -1830,29 +1841,37 @@ def move_sound(name):
         if on:
             del sound[name]
         return
+    if state["stuck"]:                 # (tried again the next time you leave it)
+        return
     state["busy"] = True
     try:
         spawn_detached([SOUND_TOOL, "back", file] if on else
                        [SOUND_TOOL, "park", file, *(str(p) for u in units_of(name) for p in unit_pids(u))],
-                       dict(os.environ), on_exit=lambda *_: _sound_moved(name, on))
+                       dict(os.environ), on_exit=lambda _pid, status, *_: _sound_moved(name, on, status))
     except OSError as e:
         log(f"[warn] couldn't run {SOUND_TOOL}: {e}")
-        state.update(on=on, busy=False)    # (nothing more to try)
         if on:
             del sound[name]
+        else:
+            state.update(busy=False, stuck=True)
 
 
-def _sound_moved(name, on):
+def _sound_moved(name, on, status=0):
     with lock:
         state = sound.get(name)
         if state is None:
             return
-        state.update(on=on, busy=False)
-        if state["want"] == on and not on:
-            if name in pending:
-                apply(last_windows)    # its wait is over, and now nothing's in the way
+        state["busy"] = False
+        if on or not status:
+            state["on"] = on
         else:
+            state["stuck"] = True
+            log(f"[warn] {name} keeps running: it couldn't be taken off the sound card, and frozen, "
+                "it would hold up all other sound")
+        if state["on"] or state["want"]:
             move_sound(name)           # (back for good: forgotten; or you came back meanwhile)
+        elif name in pending:
+            apply(last_windows)        # its wait is over, and now nothing's in the way
 
 
 def sound_back():
@@ -2061,6 +2080,8 @@ def explain():
                     why = "has a menu/popup/overlay on screen"
                 elif paused:
                     why = "savestate is paused"
+                elif sound_stuck(name):
+                    why = "frozen, it would hold up all other sound"
                 elif name in pending:
                     left = max(0, freeze_due(name, pending[name], rule_list) - now)
                     why = ("freezing in a moment" if left < 5 else
@@ -3221,6 +3242,8 @@ def why_running(name, excl, rule_list, paused, ending_now, now):
         return "awake", "Woken: awake for a few seconds"
     if paste_until(name) > now:
         return "awake", f"You copied something in it: awake {span(paste_until(name) - now)} so you can paste it"
+    if sound_stuck(name):
+        return "awake", "Frozen, it would hold up all other sound"
     if name in pending:
         left = freeze_due(name, pending[name], rule_list) - now
         return "freezing", ("Freezes in a moment" if left < 5 else

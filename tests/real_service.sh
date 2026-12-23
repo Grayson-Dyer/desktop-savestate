@@ -145,6 +145,10 @@ script 'const w = win("some"), other = workspace.screens.find(s => s !== workspa
 ok_within 5 'said Explain "a.startswith(\"You.re on: Desktop 1 and Desktop 2\".replace(\"You.re\", \"You\" + chr(39) + \"re\"))"' "each screen shows its own desktop: both are where you are"
 ok_within 5 'awake some && frozen back' "  the app on the other screen's desktop is awake"
 
+# Before sleep, the service has Plasma note which apps are open, with Plasma's own tool
+if command -v plasmashell >/dev/null; then
+  ok 'for f in $(grep -oE "/usr/[a-z/]+/plasma-fallback-session-save" lib/savestate_daemon.py); do [ -x "$f" ] && break; done; [ -x "$f" ]' "Plasma's session saver is where the service looks for it"
+fi
 ok '! grep -E "main\.js:[0-9]+" "$T/kwin.log"' "no errors from the script"
 ok '! grep -E "Traceback|\[error\]|clipboard:" "$T/log"' "none from the service"
 kill -TERM "$DM"; wait "$DM"; ok '[ $? = 0 ]' "the service stops cleanly"

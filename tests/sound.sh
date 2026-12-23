@@ -2,7 +2,8 @@
 # A frozen app that plays through PipeWire itself, in a real PipeWire with WirePlumber and
 # two (virtual) sound cards, listened to. savestate-sound takes it off the card before it
 # freezes: everything else must play on, and when it runs again its sound must be back, on
-# the output you've chosen meanwhile, with nothing of the detour left behind.
+# the output you've chosen meanwhile, with nothing of the detour left behind. The same for
+# one that listens to the microphone.
 #   dbus-run-session -- tests/sound.sh       (from the repository root)
 # Needs pipewire, wireplumber, a C compiler and libpipewire's headers; skips without them.
 set -u
@@ -36,6 +37,9 @@ for name, f in (("A", 440), ("C", 2000)):
 PYEOF
 hear() {   # hear CARD: which tones play there right now: A (another app), B (the app), C (a third)
   timeout -s INT 1.5 pw-record --target "$1" -P '{ stream.capture.sink=true }' --rate 48000 --channels 2 --format s16 "$W/heard.wav" > /dev/null 2>&1
+  tones
+}
+tones() {
   "$PY" - "$W/heard.wav" <<'PYEOF'
 import math, struct, sys, wave
 w = wave.open(sys.argv[1]); n = w.getnframes(); d = struct.unpack("<%dh" % (2 * n), w.readframes(n))[::2]
@@ -79,8 +83,31 @@ pw-metadata "$(node rtplay)" target.object "$serial" Spa:Id > /dev/null; sleep 0
 "${SOUND[@]}" park "$STATE" "$APP"; ok '[ "$(goes_to)" = "" ]' "moved to one output by hand, then frozen"
 "${SOUND[@]}" back "$STATE"; sleep 0.7
 ok '[ "$(goes_to)" = "headphones headphones" ]' "  back on that one"
+# The microphone (a virtual one that plays tone A) and an app that listens to it itself,
+# like a game with voice chat: frozen, it mustn't silence the microphone for the others
+pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=mic media.class=Audio/Source/Virtual object.linger=true audio.position=[FL FR] }" > /dev/null 2>&1; sleep 0.5
+pw-play --target 0 "$W/A.wav" & VOICE=$!; PIDS+=("$VOICE"); sleep 0.7
+for side in FL FR; do pw-link "$(pw-dump | "$PY" -c 'import json,sys; d = json.load(sys.stdin)
+client = {o["id"] for o in d if o["type"].endswith(":Client") and str(o["info"]["props"].get("pipewire.sec.pid")) == sys.argv[1]}
+node = {o["id"] for o in d if o["type"].endswith(":Node") and o["info"]["props"].get("client.id") in client}
+print(next(o["id"] for o in d if o["type"].endswith(":Port") and o["info"]["props"]["node.id"] in node and o["info"]["props"].get("audio.channel") == sys.argv[2]))' $VOICE $side)" "mic:input_$side"; done
+"$W/rtplay" mic "$W/count" & LISTENER=$!; PIDS+=("$LISTENER"); sleep 1
+mic() { PIPEWIRE_PROPS='' timeout -s INT 1.5 pw-record --target mic --rate 48000 --channels 2 --format s16 "$W/heard.wav" > /dev/null 2>&1; tones; }
+listens() { local a; a=$(cat "$W/count"); sleep 0.4; [ "$(cat "$W/count")" != "$a" ]; }
+ok 'listens && [ "$(mic)" = A ]' "an app listens to the microphone, and so does another"
+"${SOUND[@]}" park "$STATE" "$LISTENER"; kill -STOP "$LISTENER"; sleep 1
+ok '[ "$(mic)" = A ]' "it freezes: the other one still hears you"
+kill -CONT "$LISTENER"; "${SOUND[@]}" back "$STATE"; sleep 0.7
+ok 'listens && [ "$(mic)" = A ]' "it thaws: it hears you again"
+ok '[ ! -e "$STATE" ] && [ -z "$(node desktop-savestate.parked)" ] && ! pw-metadata | grep -q parked' "  with nothing left behind"
 # Nothing to do for apps the sound card doesn't wait for
-rm -rf "$W/run/desktop-savestate-sound"; "${SOUND[@]}" park "$STATE" $$; ok '[ ! -e "$STATE" ]' "an app without sound: nothing to do"
-if [ "$FAILS" != 0 ]; then pw-link -l | head -40; pw-metadata; tail -5 "$W"/*.log; fi
+rm -rf "$W/run/desktop-savestate-sound"; "${SOUND[@]}" park "$STATE" $$
+ok '[ $? = 0 ] && [ ! -e "$STATE" ]' "an app without sound: nothing to do"
+# Nobody moves it (WirePlumber hangs): it says so, and leaves everything as it was
+kill -STOP "${PIDS[1]}"; "${SOUND[@]}" park "$STATE" "$APP"; CODE=$?
+kill -CONT "${PIDS[1]}"; sleep 1
+ok '[ $CODE = 1 ] && [ ! -e "$STATE" ]' "WirePlumber hangs: it says it couldn't"
+ok '[ "$(goes_to)" = "headphones headphones" ] && [ -z "$(node desktop-savestate.parked)" ]' "  and leaves the app where it was"
+if [ "$FAILS" != 0 ]; then pw-link -l | head -40; pw-metadata; tail -n 5 "$W"/*.log; fi
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

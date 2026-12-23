@@ -22,7 +22,7 @@ If something is stuck, `savestate thaw-all` unfreezes everything right away.
 | `kwin/` | KWin script: reports windows/desktops over D-Bus, puts windows where they belong, registers Meta+K and the other keys |
 | `plasmoid/` | The panel widget (QML; asks the service for its `Overview`) |
 | `lib/savestate_daemon.py` | The background service (Python, D-Bus `local.savestate`); `lib/desktop-savestate-daemon` only starts it |
-| `lib/savestate-sound` | Takes a frozen app's sound off the sound card, and puts it back |
+| `lib/savestate-sound` | Takes a frozen app's sound off the sound card and microphone, and puts it back |
 | `lib/savestate-floorp-setup` | Per-desktop Floorp profile setup |
 | `bin/savestate` | The command-line tool |
 | `bin/savestate-floorp` | Launcher that opens the current desktop's Floorp |

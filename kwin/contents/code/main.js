@@ -331,6 +331,7 @@ function applyPlacement(r, answer) {
         return;                                             // again on the next title
     }
     if (!answer || typeof answer !== "string") return;   // "" = leave it where it is
+    if (pinOf(r, pins) !== null) return;                 // (your rules came in meanwhile: they win)
     try {
         if (answer === "all") r.w.onAllDesktops = true;
         else putOn(r.w, answer.split(","));              // (it may have been on several)
@@ -543,11 +544,13 @@ if (workspace.screensChanged) workspace.screensChanged.connect(function () {
     if (each || perScreen) requestSync();
 });
 if (workspace.desktopsChanged) workspace.desktopsChanged.connect(requestSync);   // (added, removed, moved)
-if (workspace.windowActivated) workspace.windowActivated.connect(function (w) {
+function noteUsed(w) {
     if (!w || !(w.pid > 0) || (used.length && used[0][0] === w.pid)) return;
     used.unshift([w.pid, Date.now()]);
     if (used.length > 10) used.pop();
-});
+}
+if (workspace.windowActivated) workspace.windowActivated.connect(noteUsed);
+noteUsed(workspace.activeWindow);
 
 workspace.windowList().forEach(track);
 updateAllPrivacy(true);

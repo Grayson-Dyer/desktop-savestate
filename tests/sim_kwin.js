@@ -277,7 +277,7 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
                 s.sent.push(a);
                 const cb = a.at(-1);
                 if (a[3] === "Update" && typeof cb === "function") { const r = s.reply; s.reply = ""; cb(r); }
-                if (a[3] === "Place" && typeof cb === "function") cb(s.place || "");
+                if (a[3] === "Place" && typeof cb === "function") s.late ? s.late.push(cb) : cb("");
             },
             registerShortcut: (n, t, k, f) => { s.keys[n] = [k, f]; } });
         s.report = () => JSON.parse(s.sent.filter(c => c[3] === "Update").at(-1)[4]);
@@ -309,6 +309,14 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     s.reply = JSON.stringify({ heard: 8, pins: [["claude", ["d1", "d3"]]] }); s.keys.DesktopSaveStateReport[1]();
     assert.strictEqual(on(vesk), "d3", "its rule is gone: only on the desktop you're on");
     assert.strictEqual(on(cl), "d1+d3", "the other rule still holds, nothing moved");
+    // At login: a rule comes in while the service still works out where a window was. The
+    // rule wins, whichever answer is the last
+    const back = load([]); back.late = [];
+    const both = back.add(W(32, [D1], { resourceClass: "vesktop" })), other = back.add(W(33, [D1], { resourceClass: "code" }));
+    back.reply = JSON.stringify({ heard: 3, pins: [["vesktop", "all"]] }); back.keys.DesktopSaveStateReport[1]();
+    assert.strictEqual(back.late.length, 2); back.late.forEach(f => f("d2"));
+    assert.deepStrictEqual([on(both), on(other)], ["", "d2"], "its rule isn't undone by a later answer");
+    global.workspace = s.ws;
     // Meta+Shift+K: this app on every desktop, and back
     s.ws.activeWindow = edit; s.keys.DesktopSaveStateEverywhere[1]();
     assert.strictEqual(s.keys.DesktopSaveStateEverywhere[0], "Meta+Shift+K");
@@ -337,10 +345,12 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     assert.ok(!s.add(W(42, [D2], { resourceClass: "pinentry-qt" })).onAllDesktops, "turned off in the settings");
     // The windows you used last, for the clipboard
     let clock = 1000;
-    s = load([W(10, [D1]), W(20, [D1])], { Date: { now: () => clock } });
+    s = load([W(10, [D1]), W(20, [D1])], { Date: { now: () => clock }, ws: { activeWindow: { pid: 5 } } });
+    clock += 100;
     s.ws.windowActivated.emit(s.list[0]); clock += 500; s.ws.windowActivated.emit(null);
     s.ws.windowActivated.emit(s.list[1]); clock += 200; s.keys.DesktopSaveStateReport[1]();
-    assert.deepStrictEqual(s.report().used, [[20, 200], [10, 700]], "newest first, and how long ago");
+    assert.deepStrictEqual(s.report().used, [[20, 200], [10, 700], [5, 800]],
+                           "newest first and how long ago, from the one in use when the script starts");
     // Screens that each have their own desktop (a KWin setting): what's on the other screen
     // is on screen too
     const left = { name: "left" }, right = { name: "right" }, shows = new Map([[left, D1], [right, D2]]);

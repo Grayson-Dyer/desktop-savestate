@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-savestate-sound park STATE PID...   take these processes' PipeWire sound off your sound card
-savestate-sound back STATE...       and put it back, following your sound settings as before
+savestate-sound park STATE PID...   take these processes' PipeWire streams off your sound
+                                    card and microphone (exit code 1: couldn't)
+savestate-sound back STATE...       and put them back, following your sound settings as before
 
-An app that plays through PipeWire itself (OpenAL, as in Minecraft, mpv, some games; most
-others go through its PulseAudio side) is part of your sound card's cycle: each time the
-card needs sound, PipeWire asks the app for its share and waits for it. A frozen app never
-answers, so everything else you hear stutters, or turns robotic, until it thaws. So
+An app that uses PipeWire itself (OpenAL, as in Minecraft, mpv, some games; most others go
+through its PulseAudio side) is part of your sound card's cycle: each time the card needs
+sound, PipeWire asks the app for its share and waits for it. A frozen app never answers, so
+everything else you hear stutters, or turns robotic, until it thaws. The same goes for a
+microphone it listens to (a game with voice chat), and everyone else who does. So
 desktop-savestate-daemon runs this right before it freezes such an app and right after it
 thaws it.
 
@@ -21,6 +23,7 @@ import subprocess
 import sys
 import time
 
+PATIENCE = 2                            # seconds for PipeWire to answer, or move a stream
 PARKED = "desktop-savestate.parked"     # that output's name (it isn't in your device lists)
 SINK = ("{ factory.name=support.null-audio-sink node.name=" + PARKED + " node.description=\"Frozen apps\""
         " media.class=Audio/Sink/Internal object.linger=true audio.position=[FL FR]"
@@ -28,9 +31,12 @@ SINK = ("{ factory.name=support.null-audio-sink node.name=" + PARKED + " node.de
 
 
 def run(*cmd):
+    """What one of PipeWire's tools prints; None if it gets no answer from PipeWire."""
     try:
         return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              stdin=subprocess.DEVNULL, timeout=2, text=True).stdout
+                              stdin=subprocess.DEVNULL, timeout=PATIENCE, text=True).stdout
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -39,8 +45,12 @@ class Graph:
     """What PipeWire has right now (pw-dump)."""
 
     def __init__(self):
+        text = run("pw-dump", "-N")
+        if text == "":
+            text = run("pw-dump")      # (an older one, without -N)
+        self.answered = text is not None
         try:
-            self.objects = json.loads(run("pw-dump", "-N") or run("pw-dump") or "[]")
+            self.objects = json.loads(text or "[]")
         except ValueError:
             self.objects = []
         self.props = {o["id"]: (o.get("info") or {}).get("props") or {} for o in self.objects}
@@ -48,20 +58,21 @@ class Graph:
     def kind(self, name):
         return [o for o in self.objects if o.get("type", "").endswith(":" + name)]
 
-    def outputs_of(self, pids):
-        """These processes' playing streams that the sound card waits for."""
+    def streams_of(self, pids):
+        """These processes' streams that the sound card, or the microphone, waits for."""
         clients = {o["id"] for o in self.kind("Client")
                    if str(self.props[o["id"]].get("pipewire.sec.pid")) in pids}
         return [o["id"] for o in self.kind("Node")
                 if self.props[o["id"]].get("client.id") in clients
-                and self.props[o["id"]].get("media.class") == "Stream/Output/Audio"
+                and self.props[o["id"]].get("media.class") in ("Stream/Output/Audio", "Stream/Input/Audio")
                 and str(self.props[o["id"]].get("node.async", "")).lower() != "true"]
 
-    def links(self, nodes, to=None):
-        """[(link id, node it goes to)] of these streams."""
-        found = [(o["id"], o["info"]["input-node-id"]) for o in self.kind("Link")
-                 if o.get("info") and o["info"].get("output-node-id") in nodes]
-        return [ln for ln in found if to is None or ln[1] == to]
+    def links(self, nodes):
+        """[(link id, the node at its other end)] of these streams."""
+        ends = [(o["id"], o["info"].get("output-node-id"), o["info"].get("input-node-id"))
+                for o in self.kind("Link") if o.get("info")]
+        return [(link, there if here in nodes else here) for link, here, there in ends
+                if here in nodes or there in nodes]
 
     def parked_sink(self):
         return next((o["id"] for o in self.kind("Node") if self.props[o["id"]].get("node.name") == PARKED), None)
@@ -80,31 +91,40 @@ class Graph:
 
 
 def park(state, pids):
+    """True once nothing waits for these processes any more."""
     graph = Graph()
-    nodes = graph.outputs_of(set(pids))
+    nodes = graph.streams_of(set(pids))
     if not nodes or not graph.links(nodes):
-        return
+        return graph.answered
+    targets = graph.targets()
     sink = graph.parked_sink()
     if sink is None:
         run("pw-cli", "create-node", "adapter", SINK)
-    targets = graph.targets()
+    until = time.monotonic() + PATIENCE
+    while sink is None and time.monotonic() < until:
+        time.sleep(0.02)
+        graph = Graph()
+        sink = graph.parked_sink()
+    if sink is None:
+        return False
     # Written down first, so it can be undone whatever happens after this
     os.makedirs(os.path.dirname(state), mode=0o700, exist_ok=True)
     with open(state + ".tmp", "w") as f:
         json.dump({str(n): targets.get(n, {}) for n in nodes}, f)
     os.replace(state + ".tmp", state)
+    # (its number, not its name: WirePlumber connects a recording to an output only by that)
     for n in nodes:
-        run("pw-metadata", str(n), "target.object", PARKED)
-    # WirePlumber moves them. Then unplug them there too: nothing keeps time for them
-    for _attempt in range(25):
+        run("pw-metadata", str(n), "target.object", str(graph.props[sink].get("object.serial")), "Spa:Id")
+    # WirePlumber moves them there. Then unplug them there too: nothing keeps time for them
+    while time.monotonic() < until:
         time.sleep(0.02)
-        graph = Graph()
-        sink = graph.parked_sink()
-        there = graph.links(nodes, sink) if sink is not None else []
-        if there and len(there) == len(graph.links(nodes)):
-            break
-    for link, _node in graph.links(nodes):
-        run("pw-cli", "destroy", str(link))
+        links = Graph().links(nodes)
+        if links and all(other == sink for _link, other in links):
+            for link, _other in links:
+                run("pw-cli", "destroy", str(link))
+            return True
+    back(state)                        # (nobody did: leave things as they were)
+    return False
 
 
 def back(state):
@@ -115,9 +135,7 @@ def back(state):
         saved = {}
     for node, before in saved.items():
         # As it was: following the default device, or on the one it had been told to use
-        keys = dict(before) or {"target.object": None}
-        keys.setdefault("target.object", None)
-        for key, was in keys.items():
+        for key, was in {"target.object": None, **before}.items():
             if was is None:
                 run("pw-metadata", "-d", node, key)
             else:
@@ -134,7 +152,7 @@ def back(state):
 
 def main():
     if len(sys.argv) > 3 and sys.argv[1] == "park":
-        park(sys.argv[2], sys.argv[3:])
+        sys.exit(0 if park(sys.argv[2], sys.argv[3:]) else 1)
     elif len(sys.argv) > 2 and sys.argv[1] == "back":
         for state in sys.argv[2:]:
             back(state)

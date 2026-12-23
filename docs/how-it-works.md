@@ -91,10 +91,10 @@ on the **outside world** sees the gap:
   15 to 30 seconds). The program does not crash; it reacts as if your internet dropped.
 - **Timers and schedules** fire late, all at once when it resumes.
 - **Games** see one very long frame; most handle this fine, some skip ahead a little.
-- **Audio** stops and resumes cleanly. An app that plays through PipeWire itself (Minecraft,
-  mpv, some games) is taken off the sound card just before it freezes and put back when it
-  resumes: PipeWire waits for each such app whenever the card needs sound, so a frozen one
-  would make everything else you hear stutter.
+- **Audio** stops and resumes cleanly. An app that uses PipeWire itself (Minecraft, mpv,
+  some games) is taken off the sound card and the microphone just before it freezes and
+  put back when it resumes: PipeWire waits for each such app whenever the card needs sound,
+  so a frozen one would make everything else you hear stutter, and silence you in a call.
 - **Single-copy apps** (browsers, editors, settings): asking a frozen copy to open a new
   window would normally wait until you visit its desktop. Desktop Save States wakes it
   for a few seconds instead, so the window opens where you are. The same goes for a click
@@ -228,12 +228,13 @@ the same way. Save important work as usual, or hibernate.
   it, since compressing gigabytes takes seconds per core. Switching back to the app kills
   them, which stops the move at once.
 - Before freezing an app that has one of PipeWire's data threads (`data-loop.0`), the
-  service runs `savestate-sound park`: it moves the app's streams to an output of their own
-  that leads nowhere, the way a volume control moves an app to another device
-  (`target.object` in PipeWire's metadata), and unplugs them there. WirePlumber knows
-  where they are, so when the app thaws they go back to the right device, also if you've
-  switched to headphones meanwhile. Streams PipeWire doesn't wait for (`node.async`) are
-  left alone.
+  service runs `savestate-sound park`: it moves the app's streams, playing and recording,
+  to an output of their own that leads nowhere, the way a volume control moves an app to
+  another device (`target.object` in PipeWire's metadata), and unplugs them there.
+  WirePlumber knows where they are, so when the app thaws they go back to the right device,
+  also if you've switched to headphones meanwhile. Streams PipeWire doesn't wait for
+  (`node.async`) are left alone. If it doesn't work out within 2 seconds, everything stays
+  as it was and the app keeps running (`savestate why` says so).
 - Requests that wake a frozen app are seen on a listen-only D-Bus connection (method calls
   to `org.kde.StatusNotifierItem`, `com.canonical.dbusmenu`, `org.freedesktop.Application`,
   `org.gtk.Application` and `org.kde.KDBusService`), and through KWin, which notices when

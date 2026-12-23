@@ -55,9 +55,10 @@ uses [Semantic Versioning](https://semver.org/).
   freezes now, with whatever runs inside it (a server in VS Code's terminal, a download):
   <kbd>Meta</kbd>+<kbd>K</kbd> keeps one running. The never-freeze list, rules and
   `savestate why` know it by its name, not as `org.chromium.chromium`.
-- A frozen app that plays through PipeWire itself (Minecraft, mpv, some games) held up the
-  sound of everything else, heard as robotic or cut-off voices. It's taken off the sound
-  card before it freezes and put back when it resumes, on the output you use by then.
+- A frozen app that uses PipeWire itself (Minecraft, mpv, some games) held up the sound of
+  everything else, heard as robotic or cut-off voices; one that was listening to your
+  microphone (a game with voice chat) silenced it in your calls. It's taken off both
+  before it freezes and put back when it resumes, on the devices you use by then.
 - Apps with a dash in their name (`visual-studio-code`) weren't found by the never-freeze
   list, rules and their icons. `obs` on that list also meant Obsidian, so it never froze.
 - A logout that was called off could leave windows you closed later in the saved layout.

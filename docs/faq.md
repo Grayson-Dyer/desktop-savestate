@@ -133,10 +133,11 @@ Desktop Save States was doing. It also works out whether Desktop Save States was
 around the problems more often than chance would explain. For a direct comparison, record
 one session normally and one after `savestate off` (then `savestate on`).
 
-One known way it could be involved, until 1.6: a frozen app that plays straight through
-PipeWire (Minecraft, mpv and some other games) holds up other audio on the same device,
-which sounds like robotic or cut-off voices. Since 1.6 such an app is taken off the sound
-card before it freezes. The report names any app whose audio still kept skipping.
+One known way it could be involved, until 1.6: a frozen app that uses PipeWire directly
+(Minecraft, mpv and some other games) holds up other audio on the same device, which sounds
+like robotic or cut-off voices; if it listens to your microphone, that goes silent in your
+calls. Since 1.6 such an app is taken off both before it freezes. The report names any app
+whose audio still kept skipping.
 
 ### My whole desktop went black, with only a text cursor
 
