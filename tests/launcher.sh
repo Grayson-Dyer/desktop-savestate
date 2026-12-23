@@ -24,7 +24,8 @@ for prop in "$@"; do
 done
 EOF
 # systemd-run stands in for Floorp starting: show its arguments and focus permission
-printf '#!/bin/bash\nshift 7\necho "token=${XDG_ACTIVATION_TOKEN:-none} $*"\n' > "$T/bin/systemd-run"
+printf '#!/bin/bash\nshift 7\necho "token=${XDG_ACTIVATION_TOKEN:-none} $* launcher=${MOZ_APP_LAUNCHER:-none}"\n' \
+  > "$T/bin/systemd-run"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/floorp"
 chmod +x "$T/bin/"*
 
@@ -32,7 +33,7 @@ launch() {   # launch [VAR=value ...] -- [floorp args...]
   local -a envs=()
   while [[ $# -gt 0 && "$1" != -- ]]; do envs+=("$1"); shift; done
   shift
-  env HOME="$T/home" PATH="$T/bin:$PATH" XDG_ACTIVATION_TOKEN=tok123 BUSCTL_LOG="$T/busctl.log" \
+  env -u MOZ_APP_LAUNCHER HOME="$T/home" PATH="$T/bin:$PATH" XDG_ACTIVATION_TOKEN=tok123 BUSCTL_LOG="$T/busctl.log" \
     "${envs[@]}" bash bin/savestate-floorp "$@" 2>&1
 }
 FAILS=0
@@ -102,6 +103,25 @@ out=$(launch CUR=id2 CLAIM=4 -- https://example.com)
 ok '[ "$out" = "plain floorp https://example.com" ]' "turned off: plain Floorp with your link, no profile picked"
 ok '[ ! -s "$T/busctl.log" ]' "turned off: neither the service nor KWin is asked"
 rm -f "$T/home/.config/desktop-savestate/off"
+# 11. Floorp is told the menu entries' launcher started it, so links through that entry
+#     count as Floorp being the default browser and its "Make default" button picks that
+#     entry (instead of making one that skips the launcher and opens Desktop 1's Floorp)
+out=$(launch CUR=id2 CLAIM= --)
+ok '[[ "$out" == *" launcher=none" ]]' "no menu entries of ours yet: Floorp isn't told any launcher"
+L="$T/home/.local/share/desktop-savestate/floorp-launch"
+mkdir -p "${L%/*}"; printf '#!/bin/sh\n' > "$L"; chmod +x "$L"
+out=$(launch CUR=id2 CLAIM= -- https://example.com)
+ok '[[ "$out" == *"-P desktop-2"*"https://example.com launcher=$L" ]]' "Floorp is told the menu entries' launcher started it"
+out=$(launch CUR=id1 CLAIM=1 --)
+ok '[[ "$out" == *"-P main"*" launcher=$L" ]]' "also when reopened after login"
+printf '#!/bin/sh\necho "plain floorp launcher=${MOZ_APP_LAUNCHER:-none}"\n' > "$T/bin/floorp"
+touch "$T/home/.config/desktop-savestate/off"
+out=$(launch CUR=id2 CLAIM= --)
+ok '[ "$out" = "plain floorp launcher=$L" ]' "turned off too (the menu entries still go through the launcher)"
+rm -f "$T/home/.config/desktop-savestate/off"
+sed -i 's/^FLOORP_CMD=.*/FLOORP_CMD=(flatpak run one.ablaze.floorp)/' "$T/home/.config/desktop-savestate/floorp.conf"
+out=$(launch CUR=id2 CLAIM= --)
+ok '[[ "$out" == *"flatpak run one.ablaze.floorp -P desktop-2"*" launcher=none" ]]' "not the flatpak (it can't see these menu entries)"
 
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

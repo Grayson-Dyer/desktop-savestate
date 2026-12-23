@@ -6,6 +6,61 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-20
+
+### Changed
+- A window pinned to all desktops (a chat app, say) is on your private desktops too, so
+  it's now kept out of screenshots and recordings while you're on one, and shown again on
+  a desktop that isn't private. Before, it always showed.
+
+### Fixed
+- After login, a window that opens on all desktops (from a KWin window rule, or because
+  the app asked for it) stays there. Putting windows back on their desktops moved it to
+  the one it had last time.
+
+### Documentation
+- How to keep an app like Vesktop or Claude on every desktop for good: a KWin window rule
+  ("Virtual Desktop: Apply Initially, All Desktops").
+
+## [1.5.2] - 2026-12-18
+
+### Fixed
+- A session ended when its message bus ran out of the 16384 open files Desktop Save
+  States gave it: dbus-broker (up to at least version 37) exits then, and takes the
+  desktop with it (CVE-2026-16730). The bus now gets all the room the system allows
+  (524288, or less if your limits are lower), which costs nothing until it's used.
+- The service now counts the files the bus holds open once a minute, frozen apps or not
+  (reading /proc, no D-Bus call). From 1000 on it finds out who's behind them
+  (connections, files waiting to be read, or the bus itself) and says so in the log
+  (`message bus: holds …`), the panel widget and `savestate doctor`, and past 8192 it
+  sends a notification, at most once an hour.
+- Plasma's "launch apps that were open" setting is read the way Plasma reads it, with
+  the defaults in `XDG_CONFIG_DIRS` (CachyOS starts with an empty session there).
+  `savestate doctor` said Plasma reopens apps when it didn't, and the service reopened
+  each desktop's Floorp although Plasma reopened nothing else.
+
+### Added
+- `savestate doctor` notes when KWin brings windows that ask for attention to the
+  desktop you're on: they then pile up on several desktops and don't freeze there.
+
+## [1.5.1] - 2026-12-11
+
+### Fixed
+- With per-desktop Floorp, links clicked in other apps (Vesktop, Steam...) could all open
+  in Desktop 1's Floorp, whatever desktop you were on. Making Floorp the default browser
+  from Floorp itself (its "Make default" button or startup question) makes a menu entry of
+  its own that starts Floorp without the launcher, so links got Floorp's default profile.
+  Floorp now knows the launcher started it: it counts as the default browser through
+  Desktop Save States' menu entry, stops asking to be made the default, and its "Make
+  default" button picks that entry. `savestate floorp-setup`, `savestate start` and
+  updates point links that go to Floorp without the launcher back through it, and tidy up
+  KDE's browser setting if it still names the old install's `savestate-floorp.desktop`.
+  Links set to open in another browser are left alone.
+
+### Added
+- `savestate doctor` has a "Links" line: whether links from other apps open in the
+  Floorp of the desktop you're on.
+
 ## [1.5.0] - 2026-12-11
 
 ### Added
@@ -411,7 +466,10 @@ Faster and lighter, with no change in behaviour:
 - Man page `savestate(1)`, fish and bash completions.
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
-[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.3
+[1.5.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.2
+[1.5.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.1
 [1.5.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.4.0
 [1.3.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.3.3

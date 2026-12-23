@@ -11,6 +11,16 @@ fi
 # shellcheck source=/dev/null
 source "$CONF"   # FLOORP_CMD (array), FLOORP_ROOT, FLOORP_MAIN_NAME, FLOORP_MAIN_DIR
 
+# Floorp counts as the default browser only if links go to a menu entry that runs the
+# program it was started as, and its "Make default" button picks (or makes) such an
+# entry. Started from here, that program is Floorp's own, so Floorp would keep asking
+# to be the default and, if you said yes, make an entry of its own that skips this
+# launcher and sends every link to Desktop 1's profile. MOZ_APP_LAUNCHER tells it
+# that it was started through the menu entries' launcher instead. (Floorp doesn't pass
+# it on to the programs it opens. Not for the flatpak: it can't see these entries.)
+launch="${HOME%/}/.local/share/desktop-savestate/floorp-launch"
+if [[ -x "$launch" && "${FLOORP_CMD[0]##*/}" != flatpak ]]; then export MOZ_APP_LAUNCHER="$launch"; fi
+
 # Desktop Save States turned off ('savestate off'): plain Floorp, as if it weren't
 # installed (and without asking the service or KWin anything)
 if [[ -e "$HOME/.config/desktop-savestate/off" ]]; then exec "${FLOORP_CMD[@]}" "$@"; fi

@@ -145,12 +145,14 @@ Desktop Save States guards against both:
 - **It runs out of open files** (`journalctl --user -u dbus-broker` says "Too many open
   files"). dbus-broker uses two for each connected program and keeps the 1024 that
   systemd gives it, and up to at least version 37 it then exits (dbus-broker issue #435),
-  so about 500 connections are enough. Since 1.1.6 the service raises that limit to
-  16384 as soon as it starts. `savestate doctor` shows the bus's connections and open
-  files, and which programs hold the most connections: if one program holds hundreds,
-  that program is leaking them. Since 1.2.1 the service notes that by itself while apps
-  are frozen: a `bus connections` line in `savestate doctor` gives the most connections
-  it saw and who held them, and `savestate log` has a `message bus: … connections` line.
+  so about 500 connections are enough. Since 1.1.6 the service raises that limit as soon
+  as it starts; since 1.5.2 to 524288, after a session ran out of the 16384 it got before.
+  `savestate doctor` shows the bus's connections and open files, and which programs hold
+  the most connections: if one program holds hundreds, that program is leaking them.
+  Since 1.5.2 the service also counts the bus's open files once a minute: from 1000 on,
+  `savestate log` has a `message bus: holds …` line saying who's behind them
+  (connections, files waiting to be read, or the bus itself), the widget shows it, and
+  past 8192 you get a notification.
 - **Messages for paused apps pile up** until they fill the bus's allowance, after which it
   disconnects programs that are still working, KWin included. Since 1.1.5 the service
   lets a paused app read its messages when they pile up (`drain` lines in
@@ -166,6 +168,21 @@ applications (System Settings → Session → Desktop Session). Floorp still clo
 at logout; at login Desktop Save States reopens each desktop's Floorp itself, Desktop 1's
 included. `savestate doctor` shows this on its "Floorp at login" line. Close any extra
 windows left from before, or Floorp reopens them as part of Desktop 1's own session.
+
+### Links I click in other apps open in Desktop 1's Floorp
+
+Links from other apps (Vesktop, Steam, a terminal) open in your default browser's menu
+entry. Per-desktop Floorp points Floorp's own entry at its launcher, which picks the
+Floorp of the desktop you're on. If links go to an entry that starts Floorp directly,
+Floorp opens its default profile, which is Desktop 1's. That is what Floorp's own
+"Make default" button used to make: an entry of its own, named like
+`userapp-Floorp-ABC123.desktop`.
+
+Since 1.5.1, Floorp knows the launcher started it, so it counts as the default browser
+through Desktop Save States' entry and "Make default" picks that one. `savestate start`
+(and every update) points links that go to Floorp without the launcher back through it;
+`savestate doctor` shows where they go on its "Links" line. Restart Floorp once after
+updating. Links set to open in another browser are left alone.
 
 ### A window I opened right after logging in jumped to another desktop
 
@@ -215,7 +232,21 @@ any systemd Linux, but window tracking relies on KWin, so other desktops are not
 
 - For now: press **Meta+K** on its window (press again to undo; resets when the app closes).
 - Always: `savestate exclude` and add a word from its name.
-- Visible everywhere: right-click its title bar → Move to Desktop → All Desktops.
+- Visible everywhere: right-click its title bar → Move to Desktop → All Desktops. An app
+  with a window on every desktop is on the one you're on, so it never freezes.
+
+### How do I keep an app like Vesktop or Claude on every desktop?
+
+KDE forgets "All Desktops" when the app closes. To make it stick, give the app a window
+rule: right-click its title bar → More Actions → Configure Special Application
+Settings… → Add Property… → Virtual Desktop, set it to **Apply Initially** and **All
+Desktops**, then OK. Every window it opens then starts on all desktops, and you can still
+move one elsewhere for a while. (**Force** keeps it there for good.)
+
+Desktop Save States goes along with it: an app with a window on all desktops never
+freezes, a window that opens on all desktops stays there when windows are put back
+after login (since 1.5.3), and while you're on a private desktop a window pinned to all
+desktops is kept out of screenshots and recordings like the rest of that desktop.
 
 ### Can I keep a desktop out of my screen recordings and streams?
 
@@ -230,8 +261,9 @@ them. A message on screen says which, and the panel widget warns while they show
 window, use its own menu: More Actions → Hide from Screenshots and Screen Recordings.
 `savestate private` lists the private desktops, `savestate private off` makes one normal.
 
-It doesn't cover windows pinned to all desktops, notifications (Plasma shows those: turn
-on Do Not Disturb while you record), the previews Plasma and KWin draw themselves (task
+Windows pinned to all desktops are on the private ones too: they're hidden while you're on
+a private desktop, and show on the others. It doesn't cover notifications (Plasma shows
+those: turn on Do Not Disturb while you record), the previews Plasma and KWin draw themselves (task
 manager tooltips, the Overview), a capture where you pick that one window on purpose, or
 programs that read the screen without going through KWin.
 

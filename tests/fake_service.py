@@ -42,7 +42,9 @@ OVERVIEW = {
          "keep_in_ram": True, "ram": GiB, "swap": 0},
         {"scope": "app-vesktop-2.scope", "id": "vesktop", "name": "Vesktop", "icon": "vesktop",
          "desktop": "Desktop 4", "state": "kept", "why": "You chose to keep it running", "frozen_s": 0,
-         "kept": True, "keep_in_ram": False, "ram": 500 << 20, "swap": 0}]}
+         "kept": True, "keep_in_ram": False, "ram": 500 << 20, "swap": 0}],
+    "shared": [{"scope": "app-org.chromium.Chromium-9.scope", "name": "Claude", "icon": "claude",
+                "desktop": "All desktops", "rule": True, "all": True, "fixed": False}]}
 
 
 def note(method, *args):
@@ -96,6 +98,10 @@ class Fake(dbus.service.Object):
     @dbus.service.method(IFACE, in_signature="sb")
     def KeepInRam(self, app, on):
         note("KeepInRam", app, bool(on))
+
+    @dbus.service.method(IFACE, in_signature="sb")
+    def Everywhere(self, scope, on):
+        note("Everywhere", scope, bool(on))
 
     @dbus.service.signal(IFACE, signature="s")
     def Changed(self, news):

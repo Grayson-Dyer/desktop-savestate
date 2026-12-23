@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # savestate: control Desktop Save States. Full manual: man savestate
-VERSION=1.5.0
+VERSION=1.5.3
 U=$(id -u)
 APP_SLICE="${SAVESTATE_APP_SLICE:-/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice}"
 LIBDIR="${SAVESTATE_LIBDIR:-/usr/lib/desktop-savestate}"
@@ -26,9 +26,12 @@ when you come back.
   savestate resume          start freezing again
   savestate thaw-all        unfreeze everything right now (emergency button)
   savestate exclude         edit the never-freeze list
-  savestate rules           edit rules for single apps (keep in RAM, swap first,
-                            freeze later...); or: savestate rule add|remove APP SETTING
+  savestate rules           edit rules for single apps (keep in RAM, swap first, freeze
+                            later, open on every desktop...); or, for one app:
+                            savestate rule add|remove APP SETTING
   savestate settings        edit settings (freeze delay, when apps move to swap)
+  savestate reopen          after a crash, or a sleep the computer didn't wake up from:
+                            open the apps that aren't back, on their desktops
   savestate log             watch what it's doing, live
   savestate start           start it now in this session (it auto-starts at login)
   savestate off             turn it off completely: nothing of it runs, at all, until
@@ -48,6 +51,7 @@ when you come back.
   savestate version         show the version
 
   Meta+K                    keep the app you're looking at running (toggle)
+  Meta+Shift+K              the app you're looking at on every desktop (toggle)
 
 Full manual:  man savestate
 EOF
@@ -57,16 +61,27 @@ thaw_all() {
   # Tell the daemon (only if it's running; never auto-start it from here)...
   busctl --user --auto-start=no call local.savestate /local/savestate local.savestate ThawAll >/dev/null 2>&1
   # ...and unfreeze directly, which works even if the daemon is dead.
+  local f val
   for f in "$APP_SLICE"/*/cgroup.freeze; do
-    [ -e "$f" ] && echo 0 > "$f" 2>/dev/null
+    { read -r val < "$f"; } 2>/dev/null && [[ "$val" == 1 ]] && echo 0 > "$f" 2>/dev/null
   done
+  # ...and put back the sound of apps that were off the sound card while frozen
+  local parked=("${XDG_RUNTIME_DIR:-/run/user/$U}"/desktop-savestate-sound/*)
+  [ -e "${parked[0]}" ] && "$LIBDIR/savestate-sound" back "${parked[@]}" >/dev/null 2>&1
   return 0
 }
 
+service_call() {   # (only if it's running)
+  busctl --user --auto-start=no call local.savestate /local/savestate local.savestate "$@" >/dev/null 2>&1
+}
+
+edit_file() {      # ($EDITOR may have arguments, like "code --wait")
+  sh -c "${EDITOR:-${VISUAL:-nano}} \"\$1\"" sh "$1"
+}
+
 set_paused() {
-  # Tell the service (only if it's running): it acts at once, and so does the panel widget
-  busctl --user --auto-start=no call local.savestate /local/savestate local.savestate \
-    SetPaused b "$1" >/dev/null 2>&1
+  # Tell the service: it acts at once, and so does the panel widget
+  service_call SetPaused b "$1"
 }
 
 ensure_conf() {
@@ -182,17 +197,22 @@ turn_on() {
 rule_edit() {
   local action=$1 word=${2,,} setting=${3,,} file="$CONF_DIR/rules.txt" tmp
   if [[ "$action" != add && "$action" != remove ]] || [[ ! "$word" =~ ^[a-z0-9._@+-]+$ ]] \
-     || [[ ! "$setting" =~ ^(keep-in-ram|never-swap|swap-first|(swap-after|freeze-after)(=[0-9]+(\.[0-9]+)?[smh]?)?)$ ]] \
-     || [[ "$action" == add && "$setting" =~ ^(swap|freeze)-after$ ]]; then
+     || [[ ! "$setting" =~ ^(keep-in-ram|never-swap|swap-first|freeze-minimized|all-desktops|desktops(=[^[:space:]#,]+(,[^[:space:]#,]+)*)?|(swap-after|freeze-after)(=[0-9]+(\.[0-9]+)?[smh]?)?)$ ]] \
+     || [[ "$action" == add && "$setting" =~ ^(swap-after|freeze-after|desktops)$ ]]; then
     echo "usage: savestate rule add|remove APP SETTING" >&2
-    echo "  settings: keep-in-ram, swap-first, swap-after=10m, freeze-after=30s" >&2
+    echo "  settings: keep-in-ram, swap-first, swap-after=10m, freeze-after=30s," >&2
+    echo "            all-desktops, desktops=1,3, freeze-minimized" >&2
     return 1
   fi
   mkdir -p "$CONF_DIR"
   [ -f "$file" ] || cp "$DATADIR/rules.txt" "$file" 2>/dev/null || : > "$file"
+  file=$(readlink -f "$file")            # (it may be a link into your dotfiles)
   tmp=$(mktemp "$file.XXXXXX") || return 1
   if ! awk -v act="$action" -v w="$word" -v s="$setting" '
-    function kind(x) { x = tolower(x); sub(/=.*/, "", x); return x == "never-swap" ? "keep-in-ram" : x }
+    function kind(x) {
+      x = tolower(x); sub(/=.*/, "", x)
+      return x == "never-swap" ? "keep-in-ram" : x == "desktops" ? "all-desktops" : x
+    }
     {
       code = $0; sub(/#.*/, "", code)
       n = split(code, f, " ")
@@ -204,7 +224,8 @@ rule_edit() {
       if (out != f[1]) print out (note != "" ? "  " note : "")
       else if (note != "") print note
     }
-    END { if (act == "add" && !done) print w " " s }' "$file" > "$tmp" || ! mv "$tmp" "$file"; then
+    END { if (act == "add" && !done) print w " " s }' "$file" > "$tmp" \
+     || ! chmod --reference="$file" "$tmp" || ! mv "$tmp" "$file"; then
     rm -f "$tmp"
     return 1
   fi
@@ -279,6 +300,8 @@ line(None if r["restore"].startswith(("nothing", "already", "not needed", "turne
      "restore at login", r["restore"])
 line(r["watch_logout"] or None, "logout detection", "watching KDE's session" if r["watch_logout"] else "not available")
 line(r["watch_shutdown"] or None, "shutdown detection", "watching logind" if r["watch_shutdown"] else "not available")
+line(r.get("watch_sleep") or None, "sleep", "your windows are saved before the computer sleeps or hibernates"
+     if r.get("watch_sleep") else "can't tell when the computer goes to sleep")
 line(r["watch_launches"] or None, "relaunch wake-up", "on" if r["watch_launches"] else "off (no systemd user bus)")
 line(None if r["paused"] else True, "freezing", "PAUSED (savestate resume)" if r["paused"] else f"on, {r['frozen']} app(s) frozen")
 sw = r.get("swap")
@@ -289,6 +312,8 @@ if sw:   # when frozen apps' memory moves to swap
     line(True, "swap", text + (f"; {sw['moved']} frozen app(s) in swap" if sw.get("moved") else ""))
 if r.get("rules"):
     line(True, "app rules", f"{r['rules']} in rules.txt (savestate rules)")
+if r.get("clipboard") == "no":
+    line(None, "copy and paste", "KWin doesn't say when you copy something: pasting it waits while the app it's from is frozen")
 bus, n = r.get("bus_watch", "off"), r.get("bus_drains", 0)
 if bus == "queues":
     line(True, "message bus", "watched while anything is frozen"
@@ -309,19 +334,34 @@ if b:   # dbus-broker ends the session if it runs out of open files
         line(None, "bus open files", f"{used}: low limit, see savestate log (most connections: {most})")
     else:
         line(True, "bus open files", f"{used} (most connections: {most})")
+bf = r.get("bus_files")
+if bf:   # far more open files on the bus than a desktop needs, at some point since the service started
+    line(None, "bus files peak", f"{bf['high']}+ at {time.strftime('%H:%M', time.localtime(bf['at']))}: {bf['text']}")
 pk = r.get("bus_peak")
 if pk:   # far more connections than a desktop needs, at some point since the service started
     most = ", ".join(f"{prog} {n}" for prog, n in pk["top"])
     line(None, "bus connections", f"up to {pk['n']} at {time.strftime('%H:%M', time.localtime(pk['at']))} "
          f"(most: {most}): a program holding hundreds is leaking them")
 PYDOC
-  mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
+  # (read the way Plasma reads it: CachyOS, for one, starts with an empty session in its
+  # own defaults under XDG_CONFIG_DIRS, which your own setting overrides)
+  if command -v kreadconfig6 >/dev/null; then
+    mode=$(kreadconfig6 --file ksmserverrc --group General --key loginMode 2>/dev/null)
+  else
+    mode=$(sed -n 's/^loginMode=//p' "$HOME/.config/ksmserverrc" 2>/dev/null)
+  fi
   case "${mode:-restorePreviousLogout}" in
     restorePreviousLogout) good "Plasma reopens apps" "yes, the ones open at your last logout" ;;
     restoreSavedSession)   good "Plasma reopens apps" "yes, your manually saved session" ;;
     emptySession)          bad "Plasma reopens apps" "no: System Settings > Session > Desktop Session" ;;
     *)                     note "Plasma reopens apps" "unknown setting: $mode" ;;
   esac
+  hibernation
+  # KWin's "bring window to current virtual desktop": every window that asks for attention
+  # joins the desktop you're on, so windows end up on several desktops and stay awake there
+  if [ "$(kreadconfig6 --file kwinrc --group Windows --key ActivationDesktopPolicy 2>/dev/null)" = BringToCurrentDesktop ]; then
+    note "KWin focus" "windows asking for attention join the desktop you're on, so they pile up on several desktops and don't freeze there: System Settings > Window Management > Window Behavior > Focus"
+  fi
   if [ -f "$CONF_DIR/floorp.conf" ]; then
     # Plasma's old-style restore would restart every Floorp copy as Desktop 1's profile
     if kreadconfig6 --file ksmserverrc --group General --key excludeApps 2>/dev/null \
@@ -330,11 +370,42 @@ PYDOC
     else
       bad "Floorp at login" "Plasma would add extra Desktop 1 windows: run savestate start"
     fi
+    # Links from other apps: through the launcher, or straight to Desktop 1's Floorp
+    v=$(/usr/bin/python3 -I "$LIBDIR/savestate-floorp-setup" --check-links 2>/dev/null)
+    case $? in
+      0) good "Links" "$v" ;;
+      2) note "Links" "$v" ;;
+      *) bad "Links" "${v:-the check failed}" ;;
+    esac
   fi
   echo
   echo "What happened this boot (restore, logout):"
   journalctl --user -u desktop-savestate -b -o short-precise 2>/dev/null \
-    | grep -E "restore|place  |saved layout|session |new login|running|\[warn\]|\[error\]" | tail -n 20 | sed 's/^/  /'
+    | grep -E "restore|reopen|place  |saved layout|session |new login|running|sleep|awake again|\[warn\]|\[error\]" \
+    | tail -n 20 | sed 's/^/  /'
+}
+
+# Can this computer wake up from hibernation? If it can't, your session is lost each time
+# (what was open comes back with the next login: see "sleep" above)
+hibernation() {
+  local can early failed
+  can=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanHibernate 2>/dev/null)
+  [[ "$can" == *yes* || "$can" == *challenge* ]] || return      # (not set up here)
+  # NVIDIA: with the memory of the card saved (the default since driver 595's packages), a
+  # driver that's already loaded by the boot image can't let go of the card to resume
+  if grep -qs "PreserveVideoMemoryAllocations: 1" /proc/driver/nvidia/params; then
+    early=$(grep -lsE '^[^#]*(MODULES|add_drivers|force_drivers)\+?=.*nvidia' \
+      /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf /etc/dracut.conf /etc/dracut.conf.d/*.conf | head -1)
+  fi
+  failed=$(journalctl -k -b -o cat --no-pager 2>/dev/null \
+    | grep -iE 'hibernation: (resume failed|failed to load)|failed to load hibernation image' | tail -1)
+  if [ -n "$early" ]; then
+    bad hibernation "the computer can't wake up from it: $early loads NVIDIA's driver too early (take the nvidia modules out of it, then run: sudo mkinitcpio -P)"
+  elif [ -n "$failed" ]; then
+    bad hibernation "the last one couldn't be resumed: ${failed#PM: }"
+  else
+    good hibernation "set up"
+  fi
 }
 
 old_install_present() {   # (the old installer's service file, not the mask 'savestate off'
@@ -415,8 +486,8 @@ case "${1:-status}" in
       ram=0; sw=0
       read -r ram 2>/dev/null < "$d/memory.current"
       read -r sw 2>/dev/null < "$d/memory.swap.current"
-      name=${d%/}
-      printf '%-60s %8s MiB %8s MiB\n' "${name##*/}" "$(( ram / 1048576 ))" "$(( sw / 1048576 ))"
+      name=${d%/}               # (%b: systemd writes the dashes in a name as \x2d)
+      printf '%-60b %8s MiB %8s MiB\n' "${name##*/}" "$(( ram / 1048576 ))" "$(( sw / 1048576 ))"
     done
     [ "$n" -eq 0 ] && echo "(nothing frozen right now)"
     ;;
@@ -458,27 +529,38 @@ print(o.Layout(dbus_interface="local.savestate"))
     ;;
   exclude)
     ensure_conf
-    "${EDITOR:-nano}" "$CONF_DIR/never-freeze.txt"
+    edit_file "$CONF_DIR/never-freeze.txt"
     ;;
   rules)
     mkdir -p "$CONF_DIR"
     [ -f "$CONF_DIR/rules.txt" ] || cp "$DATADIR/rules.txt" "$CONF_DIR/rules.txt"
-    if "${EDITOR:-nano}" "$CONF_DIR/rules.txt"; then
+    if edit_file "$CONF_DIR/rules.txt"; then
       if is_off; then echo "Saved: takes effect once it's back on (savestate on)."
-      else echo "Saved: takes effect right away."; fi
+      else service_call RulesChanged; echo "Saved: takes effect right away."; fi
     fi
     ;;
   rule)
     rule_edit "${2:-}" "${3:-}" "${4:-}" || exit 1
+    [ -n "${SAVESTATE_FROM_SERVICE:-}" ] || service_call RulesChanged
+    exit 0
+    ;;
+  reopen)
+    if is_off; then off_note; exit 1; fi
+    /usr/bin/python3 -I -c '
+import dbus
+o = dbus.SessionBus().get_object("local.savestate", "/local/savestate")
+names = [str(n) for n in o.Reopen(dbus_interface="local.savestate")]
+print("Opening: " + ", ".join(names) if names else "Nothing to open: every app from your last session is open already.")
+' 2>/dev/null || echo "Can't reach the service. Check: systemctl --user status desktop-savestate"
     ;;
   settings)
     mkdir -p "$CONF_DIR"
     [ -f "$CONF_DIR/settings.conf" ] || cp "$DATADIR/settings.conf" "$CONF_DIR/settings.conf"
     if is_off; then
-      "${EDITOR:-nano}" "$CONF_DIR/settings.conf" && echo "Saved: takes effect once it's back on (savestate on)."
+      edit_file "$CONF_DIR/settings.conf" && echo "Saved: takes effect once it's back on (savestate on)."
     else
-      "${EDITOR:-nano}" "$CONF_DIR/settings.conf" && systemctl --user restart "$SERVICE" \
-        && echo "Settings applied (switch desktops once to re-freeze anything that was frozen)."
+      edit_file "$CONF_DIR/settings.conf" && systemctl --user restart "$SERVICE" \
+        && echo "Settings applied."
     fi
     ;;
   log)

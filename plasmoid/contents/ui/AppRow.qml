@@ -1,7 +1,7 @@
 /*
     One app on another desktop: what it is, whether it's frozen (and for how long) or why
     not, how much memory it holds and how much of that is in swap. Hovering over it shows
-    its buttons: keep it running, keep it in RAM.
+    its buttons: keep it running, keep it in RAM, open it on every desktop.
 */
 import QtQuick
 import QtQuick.Layouts
@@ -15,6 +15,7 @@ Item {
     property var app: ({})
     signal keepRunning(bool on)
     signal keepInRam(bool on)
+    signal everywhere(bool on)
 
     readonly property bool isFrozen: app.state === "frozen" || app.state === "swapping" || app.state === "swapped"
     readonly property real total: (app.ram || 0) + (app.swap || 0)
@@ -160,6 +161,14 @@ Item {
                 icon.name: row.app.keep_in_ram ? "object-unlocked" : "object-locked"
                 font: Kirigami.Theme.smallFont
                 onClicked: row.keepInRam(!row.app.keep_in_ram)
+            }
+            PlasmaComponents.ToolButton {
+                visible: row.app.movable === true
+                text: "Every desktop"
+                icon.name: "window-pin"
+                font: Kirigami.Theme.smallFont
+                Accessible.name: "Show it on every desktop, now and whenever it opens"
+                onClicked: row.everywhere(true)
             }
         }
     }

@@ -87,7 +87,8 @@ ok '[ $DROPPED = 0 ]' "with the watch, no working client is dropped"
 ok 'grep -q "^drain  app-sleeper-1.scope" "$T/service.log"' "the frozen app was let read its messages"
 ok '! grep -q "^\[error\]" "$T/service.log"' "no errors in the service log"
 
-# files_run WITH_SERVICE: a bus allowed 256 open files, then 300 more connections
+# files_run WITH_SERVICE [CONNECTIONS]: a bus allowed 256 open files, then 300 (or more)
+# more connections
 files_run() {
   rm -f "$T/bus.sock"; : > "$T/service.log"; : > "$T/conns.log"
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$T/bus.sock"
@@ -97,10 +98,10 @@ files_run() {
   waitfor 10 "$PY" -c 'import dbus; dbus.SessionBus()' || { echo "the bus didn't start"; exit 1; }
   if [ "$1" = 1 ]; then
     HOME=$T/home XDG_RUNTIME_DIR=$T/run SAVESTATE_APP_SLICE=$T/slice FAKE_SCOPES='{}' \
-      "$PY" tests/daemon_wrap.py "$DAEMON" > "$T/service.log" 2>&1 & PIDS+=($!)
+      SAVESTATE_BUS_FILES_EVERY=1 "$PY" tests/daemon_wrap.py "$DAEMON" > "$T/service.log" 2>&1 & PIDS+=($!)
     waitfor 10 grep -q "^message bus: room for" "$T/service.log"
   fi
-  "$PY" tests/bus_peers.py connections 300 > "$T/conns.log" 2>&1 & PIDS+=($!)
+  "$PY" tests/bus_peers.py connections "${2:-300}" > "$T/conns.log" 2>&1 & PIDS+=($!)
   waitfor 20 grep -qE "holding|failed" "$T/conns.log"; sleep 0.5
 }
 echo "run 3: a bus allowed 256 open files, 300 connections, no service"
@@ -111,10 +112,13 @@ else
   ok true "the bus runs out of open files and dies (as dbus-broker 37 did on a real desktop)"
 fi
 cleanup; PIDS=()
-echo "run 4: the same with the service running"
-files_run 1
-ok 'kill -0 $LAUNCHER 2>/dev/null && grep -q "holding 300" "$T/conns.log"' "the bus has room: all 300 connected, still running"
+echo "run 4: the same with the service running, and 600 connections"
+files_run 1 600
+ok 'kill -0 $LAUNCHER 2>/dev/null && grep -q "holding 600" "$T/conns.log"' "the bus has room: all 600 connected, still running"
 ok 'grep -q "^message bus: room for" "$T/service.log"' "the service gave the bus more room (it says so in the log)"
+waitfor 5 grep -q "^message bus: holds " "$T/service.log"
+ok 'grep -qE "^message bus: holds [0-9]+ open files of [0-9]+: 6[0-9]{2} connections \(most: python[0-9.]* 6[0-9]{2}" "$T/service.log"' \
+   "its open files, looked at every minute, are noted with who holds them"
 cleanup; PIDS=()
 
 echo "FAILURES: $FAILS"

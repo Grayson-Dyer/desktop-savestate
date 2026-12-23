@@ -35,7 +35,10 @@ ok() { if eval "$1"; then echo "  ok    $2"; else echo "  FAIL  $2"; FAILS=$((FA
 FAILS=0
 
 start_kwin
-start_service
+start_later() {     # the service in the middle of a login (right after one, apps get 20 s before they freeze)
+  export FAKE_KWIN_AGE_ADD=600; start_service; unset FAKE_KWIN_AGE_ADD
+}
+start_later
 # 1. code hidden (Desktop 2), floorp visible -> code freezes after the 0.3 s delay
 upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[[101,false,"Desktop 2","code","api","normal",false,["d2"],"{c}"],[102,true,"Desktop 1","floorp","yt","normal",false,["d1"],"{f}"]]}'
 ok '[ "$(cat $S/app-code-1.scope/cgroup.freeze)" = 0 ]' "not frozen before the freeze delay"
@@ -111,7 +114,7 @@ stop_service
 #     behind: nothing may be restored (it would move windows you've opened since)
 write_layout() { printf '{"session_end": 1, "desktops": %s, "windows": [{"cls": "code", "title": "api", "desktops": ["d2"], "all": false, "floorp": null, "removed_at": null, "order": 1}]}' "$D" > $LAYOUT; }
 stop_kwin; start_kwin; write_layout; : > $XDG_RUNTIME_DIR/desktop-savestate.restored
-export FAKE_KWIN_AGE_ADD=600; start_service; unset FAKE_KWIN_AGE_ADD
+start_later
 upd '{"current":"Desktop 1","desktops":'"$D"',"windows":[]}'
 ok '[ "$(place 201 code api {n4})" = done ]' "service started 10 min after login: nothing restored"
 ok 'grep -q "restore: not needed: the service started 10 min after you logged in" $T/log' "late start: logged why"
@@ -171,7 +174,7 @@ mem() { printf 'MemTotal:       33554432 kB\nMemFree:         1000000 kB\nMemAva
 mem 20971520
 printf 'code-2 swap-first\n' > $HOME/.config/desktop-savestate/rules.txt
 : > $S/app-code-2.scope/memory.reclaim
-export SAVESTATE_SWAP_WHEN=low-ram SAVESTATE_MEMINFO=$T/meminfo SAVESTATE_GAME_KEEP_FREE=50; start_service
+export SAVESTATE_SWAP_WHEN=low-ram SAVESTATE_MEMINFO=$T/meminfo SAVESTATE_GAME_KEEP_FREE=50; start_later
 unset SAVESTATE_SWAP_WHEN SAVESTATE_MEMINFO SAVESTATE_GAME_KEEP_FREE
 upd '{"script":3,"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","x","normal",false,["d2"],"{k}"]]}'
 sleep 1.5
@@ -198,7 +201,7 @@ dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 dbus.SessionBus().add_signal_receiver(lambda s: print(s, flush=True), signal_name="Changed",
                                       dbus_interface="local.savestate", path="/local/savestate")
 GLib.MainLoop().run()' > $T/changed 2>&1 & LISTEN=$!
-export SAVESTATE_CLI=$T/savestate; start_service; unset SAVESTATE_CLI
+export SAVESTATE_CLI=$T/savestate; start_later; unset SAVESTATE_CLI
 upd '{"script":3,"current":"Desktop 1","desktops":'"$D"',"windows":[[201,false,"Desktop 2","code","x","normal",false,["d2"],"{k}"]]}'
 sleep 1
 ok 'grep -q "\"frozen\": 1" $T/changed' "an app froze: the widget is told"

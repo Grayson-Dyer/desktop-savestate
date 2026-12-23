@@ -2,12 +2,21 @@ name: CI
 on: { workflow_dispatch: {} }
 permissions: { contents: read }
 jobs:
-  exp:
+  plasma:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
       - uses: actions/checkout@v4
-      - run: pacman -Syu --noconfirm --needed pipewire pipewire-audio wireplumber dbus python procps-ng gcc pkgconf libpipewire >/dev/null 2>&1; pacman -Q pipewire wireplumber; useradd -m tester; chown -R tester .
-      - run: |
-          for m in none park "park switch"; do echo "=== $m"; su tester -c "SND=$PWD/exp/savestate-sound SRC=$PWD/exp/rtplay.c LOG=12 timeout 60 dbus-run-session -- exp/audio.sh $m"; done
-        shell: bash
+      - name: Install
+        run: |
+          pacman -Syu --noconfirm --needed kwin plasma-workspace plasma-desktop plasma-sdk \
+            qt6-declarative qt6-wayland qqc2-desktop-style breeze python-dbus python-gobject dbus wl-clipboard procps-ng >/dev/null 2>&1
+          pacman -Q kwin plasma-workspace wl-clipboard; useradd -m tester; chown -R tester .
+      - name: Service and KWin
+        run: su tester -c "VERBOSE=1 tests/real_service.sh"
+      - name: KWin script
+        if: ${{ !cancelled() }}
+        run: su tester -c tests/real_kwin.sh
+      - name: Widget
+        if: ${{ !cancelled() }}
+        run: su tester -c "WIDGET_SHOTS=1 tests/plasma_widget.sh"

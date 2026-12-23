@@ -29,6 +29,7 @@ setup() {   # setup [--relink|--undo] (with the fake KDE tools unless NOKDE=1; H
   local path="$T/bin:$PATH"
   [[ "${NOKDE:-}" == 1 ]] && path="/usr/bin:/bin"
   env HOME="${SETUP_HOME:-$T/home}" PATH="$path" KCONFIG="$T/kconfig" SAVESTATE_DESKTOP_DIRS="$T/apps" \
+    XDG_CONFIG_HOME= XDG_CONFIG_DIRS="$T/etc" XDG_DATA_HOME= XDG_DATA_DIRS="$T/share" \
     python3 lib/savestate-floorp-setup "$@" 2>&1
 }
 FAILS=0
@@ -63,6 +64,59 @@ ok '[ "$(cat $LIST)" = "" ]' "and empty again after undo"
 : > "$T/home/.config/desktop-savestate/floorp.conf"
 out=$(NOKDE=1 setup --relink); rc=$?
 ok '[ $rc = 0 ] && [[ "$out" == *"Ignored applications"* ]]' "without kwriteconfig6: tells you what to add"
+
+# 7. Links from other apps went to Desktop 1's Floorp: Floorp's own "Make default" entry
+#    starts Floorp directly, and the old install left KDE's browser setting naming an
+#    entry that's gone. Both now go through the launcher; another browser is left alone.
+MA="$T/home/.config/mimeapps.list" KMA="$T/home/.config/kde-mimeapps.list"
+BROWSER="$T/kconfig/kdeglobals.General.BrowserApplication"
+printf '[Desktop Entry]\nName=Floorp\nExec=/usr/lib/floorp/floorp %%u\nNoDisplay=true\n' \
+  > "$T/home/.local/share/applications/userapp-Floorp-JARVB3.desktop"
+printf '%s\n' '[Default Applications]' 'x-scheme-handler/http=userapp-Floorp-JARVB3.desktop' \
+  'x-scheme-handler/https=userapp-Floorp-JARVB3.desktop' 'text/html=userapp-Floorp-JARVB3.desktop' \
+  'text/plain=org.kde.kate.desktop' '' '[Added Associations]' \
+  'x-scheme-handler/https=userapp-Floorp-JARVB3.desktop;' > "$MA"
+printf 'savestate-floorp.desktop' > "$BROWSER"
+out=$(setup --check-links); rc=$?
+ok '[ $rc = 1 ] && [[ "$out" == *"Desktop 1"*"savestate start"* ]]' "doctor's check: links skip the launcher"
+out=$(setup --relink)
+ok '[ "$(grep -c "=floorp.desktop$" "$MA")" = 3 ] && grep -qx "x-scheme-handler/https=floorp.desktop" "$MA"' \
+   "links and web pages go to the launcher's menu entry"
+ok 'grep -qx "text/plain=org.kde.kate.desktop" "$MA" && grep -qx "x-scheme-handler/https=userapp-Floorp-JARVB3.desktop;" "$MA" && ! grep -q xhtml "$MA"' \
+   "the rest of your list is kept, nothing added"
+ok '[ "$(cat "$BROWSER")" = floorp.desktop ]' "KDE's browser setting too (it named an entry that's gone)"
+ok '[[ "$out" == *"open in the desktop you"*"again"* ]]' "says so"
+out=$(setup --check-links); rc=$?
+ok '[ $rc = 0 ] && [[ "$out" == *"Floorp of the desktop you"* ]]' "doctor's check: fine now"
+cp "$MA" "$T/ma.before"; out=$(setup --relink)
+ok 'cmp -s "$MA" "$T/ma.before" && [[ "$out" == *"Links from other apps open in the Floorp of the desktop"* ]]' \
+   "running it again changes nothing"
+printf '[Default Applications]\nx-scheme-handler/https=userapp-Floorp-JARVB3.desktop\n' > "$KMA"
+setup --relink >/dev/null
+ok 'grep -qx "x-scheme-handler/https=floorp.desktop" "$KMA" && cmp -s "$MA" "$T/ma.before"' \
+   "KDE's own list (read first) is fixed where it says so"
+rm -f "$KMA"
+printf '[Desktop Entry]\nName=Chromium\nExec=/usr/bin/chromium %%U\n' > "$T/apps/chromium.desktop"
+printf '[Default Applications]\nx-scheme-handler/https=chromium.desktop\n' > "$MA"; printf 'chromium.desktop' > "$BROWSER"
+out=$(setup --relink)
+ok 'grep -qx "x-scheme-handler/https=chromium.desktop" "$MA" && [ "$(cat "$BROWSER")" = chromium.desktop ]' \
+   "another default browser is your choice: left alone"
+ok '[[ "$out" == *"open in Chromium"* ]]' "and named"
+out=$(setup --check-links); rc=$?
+ok '[ $rc = 2 ] && [[ "$out" == *Chromium* ]]' "doctor's check: another browser"
+printf '[Default Applications]\nx-scheme-handler/https=floorp.desktop\n' > "$MA"; printf 'savestate-floorp.desktop' > "$BROWSER"
+out=$(setup --check-links); rc=$?
+ok '[ $rc = 0 ]' "doctor's check: KDE's browser setting naming an entry that's gone is harmless (KDE uses the default)"
+setup --relink >/dev/null
+ok '[ "$(cat "$BROWSER")" = floorp.desktop ]' "  but it's tidied up"
+printf '[Default Applications]\nx-scheme-handler/https=savestate-floorp.desktop\n' > "$MA"; printf '!floorp --new-tab' > "$BROWSER"
+out=$(setup --check-links); rc=$?
+ok '[ $rc = 1 ] && [[ "$out" == *"KDE"*"!floorp --new-tab, starts Floorp without the launcher"* ]]' \
+   "doctor's check: a browser command that runs Floorp itself"
+setup --relink >/dev/null
+ok 'grep -qx "x-scheme-handler/https=floorp.desktop" "$MA" && [ "$(cat "$BROWSER")" = floorp.desktop ]' \
+   "a default that's gone and a Floorp command: both fixed"
+rm -f "$T/apps/chromium.desktop" "$MA" "$BROWSER"
 
 # 6. The whole setup: a copy of your profile for Desktops 2-4 (KWin unknown: 4 desktops),
 #    signed out of Sync, reopening its tabs, registered with Floorp
