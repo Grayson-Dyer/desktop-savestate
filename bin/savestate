@@ -386,23 +386,28 @@ PYDOC
 }
 
 # Can this computer wake up from hibernation? If it can't, your session is lost each time
-# (what was open comes back with the next login: see "sleep" above)
+# (what was open comes back with the next login: see the "sleep" line)
 hibernation() {
-  local can early failed
+  local can failed params early="" how="sudo mkinitcpio -P" root=${SAVESTATE_ROOT:-}
   can=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanHibernate 2>/dev/null)
   [[ "$can" == *yes* || "$can" == *challenge* ]] || return      # (not set up here)
-  # NVIDIA: with the memory of the card saved (the default since driver 595's packages), a
-  # driver that's already loaded by the boot image can't let go of the card to resume
-  if grep -qs "PreserveVideoMemoryAllocations: 1" /proc/driver/nvidia/params; then
-    early=$(grep -lsE '^[^#]*(MODULES|add_drivers|force_drivers)\+?=.*nvidia' \
-      /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf /etc/dracut.conf /etc/dracut.conf.d/*.conf | head -1)
-  fi
   failed=$(journalctl -k -b -o cat --no-pager 2>/dev/null \
-    | grep -iE 'hibernation: (resume failed|failed to load)|failed to load hibernation image' | tail -1)
-  if [ -n "$early" ]; then
-    bad hibernation "the computer can't wake up from it: $early loads NVIDIA's driver too early (take the nvidia modules out of it, then run: sudo mkinitcpio -P)"
+    | grep -iE 'hibernation: (resume failed|failed to load)|nv_pmops_freeze.* returns -5')
+  # NVIDIA: set to save the card's memory (Arch's default), the driver won't let go of the
+  # card when it was loaded by the boot image already, and resuming fails with error -5
+  params=$(cat "$root/proc/driver/nvidia/params" 2>/dev/null)
+  if grep -qE '^PreserveVideoMemoryAllocations: [12]' <<< "$params"; then
+    early=$(cd "$root/" && grep -lsE '^[^#]*(MODULES|add_drivers|force_drivers)\+?=.*nvidia' \
+      etc/mkinitcpio.conf etc/mkinitcpio.conf.d/*.conf etc/dracut.conf etc/dracut.conf.d/*.conf | head -1)
+    [[ "$early" == *dracut* ]] && how="sudo dracut --regenerate-all --force"
+  fi
+  how="take the nvidia modules out of $([ -n "$early" ] && echo "/$early" || echo "the boot image") and run: $how"
+  if [[ "$failed" == *nv_pmops_freeze* ]] || { [ -n "$early" ] && ! grep -q '^UseKernelSuspendNotifiers: 1' <<< "$params"; }; then
+    bad hibernation "the computer can't wake up from it: the boot image loads NVIDIA's driver too early ($how)"
+  elif [ -n "$early" ]; then
+    note hibernation "set up; if the computer doesn't wake up from it, NVIDIA's driver is loaded too early: $how"
   elif [ -n "$failed" ]; then
-    bad hibernation "the last one couldn't be resumed: ${failed#PM: }"
+    bad hibernation "the last one couldn't be resumed: $(tail -1 <<< "${failed//PM: /}")"
   else
     good hibernation "set up"
   fi

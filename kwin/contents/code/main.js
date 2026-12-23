@@ -67,6 +67,7 @@ function readDesktops(r) {
     r.desks = [];
     const ds = r.pinned ? [] : r.w.desktops || [];
     for (let i = 0; i < ds.length; i++) if (ds[i]) r.desks.push(String(ds[i].id));
+    r.row = null;
 }
 
 // Start keeping track of a window; null for KWin's own (they have no process id).
@@ -78,7 +79,8 @@ function track(w) {
     if (before) return before;
     const r = { w: w, id: id, pid: w.pid, main: !!(w.normalWindow || w.dialog), kind: null,
                 cls: "", app: "", desks: [], pinned: false, full: false, min: false,
-                desktopPart: false, title: null, watched: false };
+                desktopPart: false, title: null, watched: false,
+                row: null };           // its line in the report, until something in it changes
     known.set(id, r);
     if (!r.main) return r;
     readDesktops(r);
@@ -88,9 +90,14 @@ function track(w) {
         requestSync();
     });
     // A window going fullscreen (usually a game) is the service's cue to make room in RAM
-    if (w.fullScreenChanged) w.fullScreenChanged.connect(function () { r.full = !!w.fullScreen; requestSync(); });
+    if (w.fullScreenChanged) w.fullScreenChanged.connect(function () {
+        r.full = !!w.fullScreen;
+        r.row = null;
+        requestSync();
+    });
     if (w.minimizedChanged) w.minimizedChanged.connect(function () {
         r.min = !!w.minimized;
+        r.row = null;
         if (minimizedCounts) requestSync();
     });
     if (w.windowClassChanged) w.windowClassChanged.connect(function () { r.kind = null; });
@@ -111,6 +118,7 @@ function describe(r) {
     r.app = String(r.w.desktopFileName || "");
     r.full = !!r.w.fullScreen;
     r.min = !!r.w.minimized;
+    r.row = null;
     // Panels, wallpaper and the like: never frozen, so nothing the service needs to hear
     r.desktopPart = /(^|\.)plasmashell$/.test(r.cls);
 }
@@ -143,6 +151,8 @@ function currentNames() {
 
 // ---- The report -------------------------------------------------------------------
 
+let namesWere = "";          // the desktops' names in the last report
+
 function sync() {
     const desks = [], names = {}, priv = [];
     const all = workspace.desktops || [];
@@ -152,6 +162,7 @@ function sync() {
         desks.push([id, name]);
         if (privateIds[id]) priv.push([id, name]);
     }
+    const renamed = namesWere !== (namesWere = JSON.stringify(desks));
     const cur = workspace.currentDesktop;
     const curId = cur ? String(cur.id) : null;
     const out = [];
@@ -163,13 +174,17 @@ function sync() {
             readDesktops(r);
             r.full = !!w.fullScreen;
         }
+        if (r.row === null || renamed)
+            r.row = [r.pid, false, r.pinned ? "All desktops" : r.desks.map(function (id) { return names[id] || ""; }).join(", "),
+                     r.cls, "", r.kind, r.full, r.desks, r.id, r.min, r.app];
         let here = r.pinned;
         if (!here) {
             const c = perScreen ? currentFor(w) : null;
             here = r.desks.indexOf(c ? String(c.id) : curId) >= 0;
         }
-        out.push([r.pid, here, r.pinned ? "All desktops" : r.desks.map(function (id) { return names[id] || ""; }).join(", "),
-                  r.cls, String(w.captionNormal || w.caption || ""), r.kind, r.full, r.desks, r.id, r.min, r.app]);
+        r.row[1] = here;
+        r.row[4] = String(w.captionNormal || w.caption || "");
+        out.push(r.row);
     });
     const now = Date.now();
     const payload = { script: SCRIPT_LEVEL, current: currentNames(), desktops: desks, windows: out,

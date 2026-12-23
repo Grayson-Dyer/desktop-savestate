@@ -1,6 +1,8 @@
 PREFIX  ?= /usr
 DESTDIR ?=
 PKG      = desktop-savestate
+# The Python that runs the service (see systemd/desktop-savestate.service)
+SERVICE_PYTHON ?= /usr/bin/python3
 
 .PHONY: install uninstall test integration plasma
 
@@ -9,7 +11,7 @@ install:
 	install -Dm755 bin/savestate-floorp         $(DESTDIR)$(PREFIX)/bin/savestate-floorp
 	install -Dm755 lib/desktop-savestate-daemon $(DESTDIR)$(PREFIX)/lib/$(PKG)/desktop-savestate-daemon
 	install -Dm644 lib/savestate_daemon.py      $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate_daemon.py
-	python3 -m compileall -q --invalidation-mode checked-hash -s "$(DESTDIR)" -p / $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate_daemon.py
+	$(SERVICE_PYTHON) -m compileall -q --invalidation-mode checked-hash -s "$(DESTDIR)" -p / $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate_daemon.py
 	install -Dm755 lib/savestate-floorp-setup   $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-floorp-setup
 	install -Dm755 lib/savestate-trace          $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-trace
 	install -Dm755 lib/savestate-private        $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-private

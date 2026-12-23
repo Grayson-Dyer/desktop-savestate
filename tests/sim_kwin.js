@@ -215,18 +215,18 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     // moving windows on and off it
     list[0].desktops = [D2]; assert.ok(hid(list[0]), "moved onto it: hidden");
     list[0].desktops = [D1]; assert.ok(!hid(list[0]), "moved off: shown again");
-    list[3].desktops = [D3]; list[3];
+    list[3].desktops = [D3];
     assert.ok(!hid(list[3]), "one hidden before a reload counts as this script's: shown when it leaves");
     // a window you hid yourself stays hidden wherever it goes
     const mine = PW(60, [D1]); list.push(mine); ws.windowAdded.emit(mine);
     mine.excludeFromCapture = true;
-    mine.desktops = [D2]; mine; mine.desktops = [D1]; mine;
+    mine.desktops = [D2]; mine.desktops = [D1];
     assert.ok(hid(mine), "yours stays hidden");
     // one you show yourself on a private desktop stays shown there, until it leaves
     list[1].excludeFromCapture = false;
-    list[1].desktops = [D2, D3]; list[1];
+    list[1].desktops = [D2, D3];
     assert.ok(!hid(list[1]), "you showed it: it stays shown");
-    list[1].desktops = [D1]; list[1]; list[1].desktops = [D2]; list[1];
+    list[1].desktops = [D1]; list[1].desktops = [D2];
     assert.ok(hid(list[1]), "back on the private desktop later: hidden again");
     // a window opening there is hidden right away
     const nw = PW(70, [D2]); list.push(nw); ws.windowAdded.emit(nw);
@@ -363,13 +363,27 @@ console.log("Meta+K: ToggleKeep", last("ToggleKeep").slice(4).join(" "));
     s.add(W(50, [], { onAllDesktops: true, normalWindow: false, dock: true, resourceClass: "plasmashell" }));
     s.keys.DesktopSaveStateReport[1]();
     assert.ok(!s.report().windows.some(w => w[0] === 50), "panels aren't reported");
+    // Each window's line in the report is kept until something in it changes: a renamed
+    // desktop, a window moved, minimized or fullscreen, a new title or class
+    const kept = W(60, [D1], { resourceClass: "kept" }), still = W(61, [D2], { resourceClass: "still" });
+    const E2 = { id: "d2", name: "Work" };
+    s = load([kept, still]);
+    const line = pid => s.report().windows.find(w => w[0] === pid);
+    s.ws.desktops = [D1, E2, D3]; s.ws.desktopsChanged.emit();
+    assert.strictEqual(line(61)[2], "Work", "a renamed desktop");
+    kept.desktops = [D1, D3]; assert.strictEqual(line(60)[2], "Desktop 1, Desktop 3"); assert.deepStrictEqual(line(60)[7], ["d1", "d3"]);
+    kept.fullScreen = true; kept.fullScreenChanged.emit(); assert.strictEqual(line(60)[6], true);
+    kept.minimized = true; kept.caption = "another title"; kept.resourceClass = "Renamed"; kept.windowClassChanged.emit();
+    s.keys.DesktopSaveStateReport[1]();
+    assert.strictEqual(line(60)[9], true); assert.strictEqual(line(60)[4], "another title"); assert.strictEqual(line(60)[3], "Renamed");
+    kept.onAllDesktops = true; assert.deepStrictEqual([line(60)[1], line(60)[2], line(60)[7]], [true, "All desktops", []]);
     // What a desktop switch costs inside the compositor: one read per window (its title)
     let reads = 0;
-    const many = Array.from({ length: 30 }, (_, i) => new Proxy(W(100 + i, [i % 2 ? D1 : D2]), {
+    const many = Array.from({ length: 30 }, (_, i) => new Proxy(W(100 + i, [i % 2 ? D1 : D2], { captionNormal: "title " + i }), {
         get: (w, k) => { if (typeof k === "string" && !k.endsWith("Changed")) reads++; return w[k]; },
         set: (w, k, v) => { w[k] = v; return true; } }));
     s = load(many); s.ws.currentDesktop = D2; reads = 0; s.ws.currentDesktopChanged.emit();
-    assert.ok(reads <= 60, "a desktop switch reads " + reads + " properties of 30 windows");
+    assert.ok(reads <= 30, "a desktop switch reads " + reads + " properties of 30 windows");
     assert.strictEqual(s.report().windows.filter(w => w[1]).length, 15);
     console.log("several desktops, rules, screens, prompts ok; a switch reads", reads, "properties of 30 windows");
 }

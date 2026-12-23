@@ -62,7 +62,8 @@ for _k in [k for k in os.environ if k.startswith("SAVESTATE_")]:
     del os.environ[_k]
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
 # (nor its KDE settings: CachyOS, for one, has its own defaults in XDG_CONFIG_DIRS)
-os.environ.pop("XDG_CONFIG_HOME", None); os.environ["XDG_CONFIG_DIRS"] = tempfile.mkdtemp()
+for _k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "WAYLAND_DISPLAY"): os.environ.pop(_k, None)
+os.environ["XDG_CONFIG_DIRS"] = tempfile.mkdtemp()
 d = types.ModuleType("d"); exec(compile(open("lib/savestate_daemon.py").read(), "daemon", "exec"), d.__dict__)
 UID = os.getuid()
 d.FREEZE_DELAY = 0   # most tests: freeze immediately; the delay is tested at the end
@@ -1235,7 +1236,7 @@ upd6([win(main_, True, "vesktop")]); assert fz(SCOPE) == "0" and fz(HOME_UNIT) =
 # the never-freeze list and rules go by all its names: the unit it was started in...
 _real_open(d.EXCLUDE_FILE, "w").write("vesktop\n"); upd6([VES]); assert fz(SCOPE) == "0" and fz(HOME_UNIT) == "0"
 assert 'on never-freeze list ("vesktop")' in d.explain()
-_real_open(d.EXCLUDE_FILE, "w").write("discord\n"); _real_open(d.RULES_FILE, "w").write("vesktop keep-in-ram\n")
+_real_open(d.EXCLUDE_FILE, "w").write("discord\nspotify\n"); _real_open(d.RULES_FILE, "w").write("vesktop keep-in-ram\n")
 upd6([VES]); assert fz(SCOPE) == "1" and d.app_rules(SCOPE) == {"keep-in-ram": True}
 # launching it again wakes it: its menu entry is known by its other unit...
 d.on_unit_new("app-vesktop@77aa.service"); assert fz(SCOPE) == "0" and fz(HOME_UNIT) == "0"
