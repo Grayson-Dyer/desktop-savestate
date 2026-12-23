@@ -4,9 +4,11 @@
 # With Google Chrome (or, in $ELECTRON, an Electron app to run) and Xvfb installed, also
 # that one: such apps leave their pages and GPU process in the unit they were started in,
 # and move their main process to a scope of its own.
-#   tests/real_systemd.sh      (after "make install"; for a machine where nobody uses it:
-#                               CI. Needs a user manager, a session bus and swap)
+#   tests/real_systemd.sh      (after "make install". It restarts the service with its own
+#                               settings and freezes things, so it only runs in CI, or with
+#                               CI=1. Needs a user manager, a session bus and swap)
 set -u
+[ -n "${CI:-}" ] || { echo "SKIPPED: only for a machine nobody is using (CI=1)"; exit 0; }
 FAILS=0; ok() { if eval "$1"; then echo "  ok    $2"; else echo "  FAIL  $2"; FAILS=$((FAILS+1)); fi; }
 ok_within() {
   local end=$((SECONDS + $1))

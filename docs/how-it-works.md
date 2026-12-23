@@ -43,8 +43,8 @@ written anywhere and nothing is converted into a special format. It is the same 
 pausing a video: the frame stays on screen because nothing moved it.
 
 A frozen program uses **no CPU** and sends **no new work to the GPU**. That goes for all of
-it: Chrome, and apps built on it (Discord, Vesktop, VS Code, Claude, Obsidian…), split
-themselves over two groups when they start, and both freeze together.
+it: Electron apps (Discord, Vesktop, VS Code, Claude, Obsidian…) split themselves over two
+groups when they start, and both freeze together.
 
 ## Where a frozen program's data lives
 
@@ -210,8 +210,8 @@ the same way. Save important work as usual, or hibernate.
   `cgroup.freeze` file (cgroup v2 freezer). While an app stays frozen, later reports only
   read that file, at most every 5 seconds per app: a write takes the kernel's
   cgroup-wide lock even when nothing changes.
-- Chromium and Electron ask systemd for a scope named after their main process
-  (`app-org.chromium.Chromium-2530.scope`) and move only that process there; the pages, the
+- Electron apps (and some versions of Chromium) ask systemd for a scope named after their
+  main process (`app-org.chromium.Chromium-2530.scope`) and move only that there; the pages, the
   GPU process and the rest stay in the unit the app was started in
   (`app-vesktop@….service`), which then has no window. The service finds that unit through
   the main process's children (`/proc/<pid>/task/*/children`, those with Chromium's

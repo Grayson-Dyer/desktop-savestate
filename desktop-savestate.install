@@ -59,8 +59,9 @@ post_upgrade() {
 ==> New in 1.6:
 ==>   - Meta+Shift+K puts the app you're in (Vesktop, Claude...) on every desktop, now and
 ==>     whenever it opens; again: only on this one. More such rules: savestate rules
-==>   - Discord, VS Code, Claude, Chrome and the like now freeze completely: until now
-==>     only a small part of them did.
+==>   - VS Code, Claude, Discord, Obsidian and other Electron apps now freeze completely,
+==>     with what runs inside them: until now only a small part did. (Meta+K keeps one
+==>     running; the never-freeze list knows them by name.)
 ==>   - Your windows are saved before sleep and hibernation. If the computer doesn't wake
 ==>     up, your next login brings them back; savestate reopen opens what's missing.
 ==>   - savestate doctor says whether this computer can wake up from hibernation.

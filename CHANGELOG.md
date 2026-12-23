@@ -38,8 +38,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - Lighter: the service takes about 20 MB instead of 25 (half of it libraries shared with
-  other programs) and starts in two thirds of the time; the KWin script reads one property
-  per window at a desktop switch instead of nine.
+  other programs) and starts in two thirds of the time. The KWin script takes half as long
+  for a report: at a desktop switch it reads one property per window instead of nine.
 - Moving frozen apps to swap runs in a systemd group of its own that gets only CPU time
   nothing else wants. With every CPU busy, it could take up to a quarter from a game.
 - Apps opened by a login get 20 seconds to open all their windows before they freeze.
@@ -49,12 +49,12 @@ uses [Semantic Versioning](https://semver.org/).
   switch, and apps kept running with Meta+K stay so.
 
 ### Fixed
-- Chrome, and apps built on it (Discord, Vesktop, VS Code, Claude, Bitwarden, Obsidian...),
-  hardly froze: when they start, they move their main process to a group of its own, and only
-  that was frozen and moved to swap. Their pages, video and network went on running. The
-  whole app freezes now, with whatever runs inside it (a server in VS Code's terminal, a
-  download): <kbd>Meta</kbd>+<kbd>K</kbd> keeps one running. The never-freeze list, rules
-  and `savestate why` know it by its name, not as `org.chromium.chromium`.
+- Electron apps (Discord, Vesktop, VS Code, Claude, Bitwarden, Obsidian...) hardly froze:
+  when they start, they move their main process to a group of its own, and only that was
+  frozen and moved to swap. Their pages, video and network went on running. The whole app
+  freezes now, with whatever runs inside it (a server in VS Code's terminal, a download):
+  <kbd>Meta</kbd>+<kbd>K</kbd> keeps one running. The never-freeze list, rules and
+  `savestate why` know it by its name, not as `org.chromium.chromium`.
 - A frozen app that plays through PipeWire itself (Minecraft, mpv, some games) held up the
   sound of everything else, heard as robotic or cut-off voices. It's taken off the sound
   card before it freezes and put back when it resumes, on the output you use by then.

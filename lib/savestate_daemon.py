@@ -641,8 +641,8 @@ SHELLS = {"sh", "bash", "dash", "zsh", "fish"}
 
 def kin_of(name, windowed=()):
     """An app's other units, to be frozen, thawed and moved to swap along with it.
-    Chromium, and every app built on it (Electron: Vesktop, Discord, VS Code, Claude...),
-    asks systemd for a scope named after its main process and moves only that process
+    Electron apps (Vesktop, Discord, VS Code, Claude...; some versions of Chromium, too)
+    ask systemd for a scope named after their main process and move only that process
     there: its pages and its GPU and network processes stay in the unit it was started in,
     which has no window, so nothing would ever freeze them. That unit counts if everything
     in it is the app's: not a terminal or a launcher the app was started from.
@@ -3562,9 +3562,9 @@ def update_settings():
     settings.conf copied from an older template still has that template's 50 (unless you
     changed it): switch it to the new default, in the file and for this run."""
     global GAME_KEEP_FREE
-    path = os.path.join(CONF_DIR, "settings.conf")
+    path = os.path.realpath(os.path.join(CONF_DIR, "settings.conf"))   # (it may be a link)
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
             text = f.read()
     except OSError:
         return
@@ -3575,7 +3575,7 @@ def update_settings():
     text = text.replace(OLD_GAME_NOTE, NEW_GAME_NOTE)
     try:
         tmp = path + ".tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write(text)
         os.replace(tmp, path)
     except OSError as e:

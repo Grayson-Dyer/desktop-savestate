@@ -913,6 +913,9 @@ block = tmpl[tmpl.index("# (low-ram) Percent"):tmpl.index("# (frozen)")]
 assert block.rstrip("\n") in new_conf and d.OLD_GAME_LINE not in new_conf.split("\n"), new_conf
 assert d.GAME_KEEP_FREE == 25.0 and len(said) == 1 and said[0].startswith("settings: games now keep the normal 25% free"), said
 said.clear(); d.update_settings(); assert not said and open(_settings).read() == new_conf, "once"
+dotfile = tempfile.mktemp(); os.replace(_settings, dotfile); open(dotfile, "w").write(old_conf); os.symlink(dotfile, _settings)
+d.update_settings(); assert os.path.islink(_settings) and open(dotfile).read() == new_conf, "a link stays one"
+os.remove(_settings); said.clear()
 open(_settings, "w").write(old_conf.replace("=50", "=60")); os.environ["SAVESTATE_GAME_KEEP_FREE"] = "60"
 d.GAME_KEEP_FREE = 60.0; d.update_settings()
 assert not said and d.GAME_KEEP_FREE == 60.0 and "=60" in open(_settings).read(), "your own value stays"
