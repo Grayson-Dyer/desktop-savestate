@@ -722,9 +722,11 @@ APPID_RE = re.compile(      # the same as the service's
 
 
 def short_app(scope):
-    """app-org.mozilla.firefox-1234.scope -> org.mozilla.firefox (as 'savestate' names apps)"""
+    """app-org.mozilla.firefox-1234.scope -> org.mozilla.firefox (as 'savestate' names apps;
+    systemd writes a dash in the name as \\x2d)"""
     m = APPID_RE.match(scope)
-    return m.group(1) if m else scope
+    return re.sub(r"(?:\\x[0-9a-f]{2})+", lambda x: bytes.fromhex(x.group().replace("\\x", "")).decode(
+        "utf-8", "replace"), m.group(1) if m else scope)
 
 
 def label_of(kind):

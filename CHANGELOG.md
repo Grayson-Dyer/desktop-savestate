@@ -65,6 +65,7 @@ uses [Semantic Versioning](https://semver.org/).
 - An app that had read its messages, and got part of its memory back from swap for that,
   was left out when RAM ran low again.
 - `rules.txt` and `settings.conf` may be links (dotfiles); an `$EDITOR` with arguments works.
+- `savestate floorp-undo` stopped halfway if one of your own menu entries wasn't UTF-8.
 
 ## [1.5.3] - 2026-12-20
 
