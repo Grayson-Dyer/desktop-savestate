@@ -44,8 +44,10 @@ setup --relink >/dev/null
 ok '[ "$(cat $LIST)" = "konsole,floorp" ]' "running it again changes nothing"
 ok 'grep -q "X-DesktopSaveState=true" "$T/home/.local/share/applications/floorp.desktop"' "menu entry still relinked"
 # 2. Undo takes it off again, keeping the rest
+LATIN=$T/home/.local/share/applications/latin.desktop; printf '[Desktop Entry]\nName=Caf\351\n' > "$LATIN"
 out=$(setup --undo)
 ok '[ "$(cat $LIST)" = "konsole" ] && [ ! -f "$MARKER" ]' "undo: floorp off the list, yours kept"
+ok '[ -e "$LATIN" ] && ! [ -e "${LATIN%/*}/floorp.desktop" ]' "  its menu entry gone, others left alone (also one that isn't UTF-8)"
 ok '[[ "$out" == *"reopens Floorp again"* ]]' "undo says so"
 # 3. Already on your list before: left alone, also on undo
 : > "$T/home/.config/desktop-savestate/floorp.conf"

@@ -165,7 +165,9 @@ ok("(Desktop Save States around it: moving apps to swap; unfroze org.mozilla.fir
    "each problem says what Desktop Save States was doing around it")
 ok("may be coincidence" in rep and "savestate pause" in rep, "  one problem alone can't show a pattern")
 ok(tr.short_app("app-flatpak-com.discordapp.Discord-5678.scope") == "com.discordapp.Discord"
-   and tr.short_app("app-steam@a1b2.service") == "steam", "  apps are named as 'savestate' names them")
+   and tr.short_app("app-steam@a1b2.service") == "steam"
+   and tr.short_app(r"app-visual\x2dstudio\x2dcode@a1b2.service") == "visual-studio-code",
+   "  apps are named as 'savestate' names them")
 
 samples, events, pings = recording()
 for i in range(0, 40, 6):

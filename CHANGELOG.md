@@ -6,6 +6,67 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
+### Added
+- Apps on several desktops:
+  - <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> puts the app you're in (Vesktop, Claude, a
+    music player) on every desktop, now and whenever it opens. Again: only on this one.
+  - Rules for it (`savestate rules`): `all-desktops`, `desktops=1,3`, and `freeze-minimized`,
+    which freezes an app while all its windows are minimized. An app that's on every
+    desktop never freezes otherwise.
+  - The panel widget lists the apps on several desktops, with a button to undo it, and has
+    an "Every desktop" button for the others.
+  - After login, a window goes back to all the desktops it was on, not just the first.
+  - Password prompts (admin rights, KDE's wallet, SSH and GPG keys) show on every desktop:
+    what waits for one looks stuck (`SAVESTATE_PROMPTS_EVERYWHERE=0` turns it off).
+  - Screens that each show their own desktop (a KWin setting): an app in sight on the other
+    screen no longer freezes.
+- Sleep and hibernation: right before the computer sleeps, where your windows are is saved,
+  and Plasma notes which apps are open, as it does at logout. If the computer never wakes
+  up to that session, the next login brings it back instead of the one from your last
+  logout. After a crash too: if apps are missing half a minute after such a login, a
+  notification offers to open them on their desktops, and so does `savestate reopen`.
+- `savestate doctor` says whether this computer can wake up from hibernation: it knows the
+  usual reason with NVIDIA cards (the boot image loads the driver too early, CachyOS's
+  default) and what to do about it.
+- A frozen app wakes for a few seconds when something's asked of it: a click on its tray
+  icon, a file or link another program hands it, closing it from the task manager.
+- Copy and paste: an app you copied something in keeps running for 5 minutes, or until you
+  copy something else, so you can paste it on another desktop. Pasting from a frozen app
+  made the other app wait. `SAVESTATE_PASTE_FOR` changes how long; 0 freezes it anyway.
+
+### Changed
+- Lighter: the service takes about 20 MB instead of 25 (half of it libraries shared with
+  other programs) and starts in two thirds of the time. The KWin script takes half as long
+  for a report: at a desktop switch it reads one property per window instead of nine.
+- Moving frozen apps to swap runs in a systemd group of its own that gets only CPU time
+  nothing else wants. With every CPU busy, it could take up to a quarter from a game.
+- Apps opened by a login get 20 seconds to open all their windows before they freeze.
+- An app that's slow to show its first window after login is still put back up to ten
+  minutes later. Restoring ends as soon as no title could change anything any more.
+- After an update or `savestate start`, freezing goes on at once, not at the next desktop
+  switch, and apps kept running with Meta+K stay so.
+
+### Fixed
+- Electron apps (Discord, Vesktop, VS Code, Claude, Bitwarden, Obsidian...) hardly froze:
+  when they start, they move their main process to a group of its own, and only that was
+  frozen and moved to swap. Their pages, video and network went on running. The whole app
+  freezes now, with whatever runs inside it (a server in VS Code's terminal, a download):
+  <kbd>Meta</kbd>+<kbd>K</kbd> keeps one running. The never-freeze list, rules and
+  `savestate why` know it by its name, not as `org.chromium.chromium`.
+- A frozen app that uses PipeWire itself (Minecraft, mpv, some games) held up the sound of
+  everything else, heard as robotic or cut-off voices; one that was listening to your
+  microphone (a game with voice chat) silenced it in your calls. It's taken off both
+  before it freezes and put back when it resumes, on the devices you use by then.
+- Apps with a dash in their name (`visual-studio-code`) weren't found by the never-freeze
+  list, rules and their icons. `obs` on that list also meant Obsidian, so it never froze.
+- A logout that was called off could leave windows you closed later in the saved layout.
+- An app that had read its messages, and got part of its memory back from swap for that,
+  was left out when RAM ran low again.
+- `rules.txt` and `settings.conf` may be links (dotfiles); an `$EDITOR` with arguments works.
+- `savestate floorp-undo` stopped halfway if one of your own menu entries wasn't UTF-8.
+
 ## [1.5.3] - 2026-12-20
 
 ### Changed
@@ -467,6 +528,7 @@ Faster and lighter, with no change in behaviour:
 - Arch package that starts at every login and unfreezes everything on update or removal.
 
 [Unreleased]: https://github.com/Grayson-Dyer/desktop-savestate/compare/v1.5.3...HEAD
+[1.6.0]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.6.0
 [1.5.3]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.3
 [1.5.2]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.2
 [1.5.1]: https://github.com/Grayson-Dyer/desktop-savestate/releases/tag/v1.5.1

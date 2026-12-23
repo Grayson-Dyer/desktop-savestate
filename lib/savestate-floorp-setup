@@ -649,12 +649,7 @@ def relink():
 def undo():
     removed, restored = [], []
     for f in glob.glob(os.path.join(APPS, "*.desktop")):
-        try:
-            with open(f, encoding="utf-8") as fh:
-                ours = MARK in fh.read()
-        except OSError:
-            continue
-        if ours:
+        if MARK in entry_text(f):
             os.remove(f)
             removed.append(os.path.basename(f))
             if os.path.exists(f + ".savestate-backup"):
@@ -662,9 +657,10 @@ def undo():
                 restored.append(os.path.basename(f))
     root = None
     if os.path.exists(CONF):
-        for ln in open(CONF):
-            if ln.startswith("FLOORP_ROOT="):
-                root = ln.split("=", 1)[1].strip().strip("'")
+        with open(CONF) as f:
+            for ln in f:
+                if ln.startswith("FLOORP_ROOT="):
+                    root = ln.split("=", 1)[1].strip().strip("'")
         os.remove(CONF)
     try:
         os.remove(LAUNCH)

@@ -91,8 +91,8 @@ if [ -x "$QML" ]; then
   ok 'steps | grep -qx "STEP clicked mode=paused" && steps | grep -qx "STEP paused mode=paused" && grep -qx "\[\"SetPaused\", true\]" "$T/calls"' \
      "  a click pauses it: the icon at once, the service told (SetPaused true)"
   ok 'steps | grep -qx "STEP details apps=3 problems=1 problem=warning"' "  looking: the details, with the service's problem"
-  ok 'grep -qx "\[\"KeepRunning\", \"app-code-1.scope\", true\]" "$T/calls" && grep -qx "\[\"KeepInRam\", \"code\", false\]" "$T/calls"' \
-     "  its buttons: keep running, keep in RAM, with the right app"
+  ok 'grep -qx "\[\"KeepRunning\", \"app-code-1.scope\", true\]" "$T/calls" && grep -qx "\[\"KeepInRam\", \"code\", false\]" "$T/calls" && grep -qx "\[\"Everywhere\", \"app-code-1.scope\", true\]" "$T/calls"' \
+     "  its buttons: keep running, keep in RAM, on every desktop, with the right app"
   ok 'steps | grep -qx "STEP changed problem=warning" && [ "$(times Overview)" -ge 2 ]' \
      "  the service's Changed message updates the icon, and the details are asked for again"
   ok 'grep -qx "\[\"invokeShortcut\", \"DesktopSaveStatePrivateHide\"\]" "$T/calls"' \

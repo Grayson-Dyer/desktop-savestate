@@ -1,6 +1,8 @@
 PREFIX  ?= /usr
 DESTDIR ?=
 PKG      = desktop-savestate
+# The Python that runs the service (see systemd/desktop-savestate.service)
+SERVICE_PYTHON ?= /usr/bin/python3
 
 .PHONY: install uninstall test integration plasma
 
@@ -8,12 +10,16 @@ install:
 	install -Dm755 bin/savestate                $(DESTDIR)$(PREFIX)/bin/savestate
 	install -Dm755 bin/savestate-floorp         $(DESTDIR)$(PREFIX)/bin/savestate-floorp
 	install -Dm755 lib/desktop-savestate-daemon $(DESTDIR)$(PREFIX)/lib/$(PKG)/desktop-savestate-daemon
+	install -Dm644 lib/savestate_daemon.py      $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate_daemon.py
+	$(SERVICE_PYTHON) -m compileall -q --invalidation-mode checked-hash -s "$(DESTDIR)" -p / $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate_daemon.py
 	install -Dm755 lib/savestate-floorp-setup   $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-floorp-setup
 	install -Dm755 lib/savestate-trace          $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-trace
 	install -Dm755 lib/savestate-private        $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-private
+	install -Dm755 lib/savestate-sound          $(DESTDIR)$(PREFIX)/lib/$(PKG)/savestate-sound
 	install -Dm644 kwin/metadata.json           $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/metadata.json
 	install -Dm644 kwin/contents/code/main.js   $(DESTDIR)$(PREFIX)/share/kwin/scripts/$(PKG)/contents/code/main.js
 	install -Dm644 systemd/$(PKG).service       $(DESTDIR)$(PREFIX)/lib/systemd/user/$(PKG).service
+	install -Dm644 systemd/savestate.slice      $(DESTDIR)$(PREFIX)/lib/systemd/user/savestate.slice
 	install -Dm644 dbus/local.savestate.service $(DESTDIR)$(PREFIX)/share/dbus-1/services/local.savestate.service
 	install -Dm644 systemd/dbus-broker-room.conf $(DESTDIR)$(PREFIX)/lib/systemd/user/dbus-broker.service.d/desktop-savestate.conf
 	install -Dm644 share/never-freeze.txt       $(DESTDIR)$(PREFIX)/share/$(PKG)/never-freeze.txt
@@ -42,10 +48,13 @@ test:
 	tests/cli.sh
 	@if command -v node >/dev/null; then node tests/sim_kwin.js; else echo "(node not installed: skipped KWin script simulation)"; fi
 
-# The real service on private D-Bus sessions (needs python-dbus, python-gobject, dbus;
-# the frozen-apps test also needs dbus-broker and skips without it)
+# The real service on private D-Bus sessions (needs python-dbus, python-gobject, dbus).
+# Each of the others skips without what it needs: cgroups it may make (real frozen apps),
+# PipeWire and WirePlumber (their sound), dbus-broker (their messages)
 integration:
 	dbus-run-session -- tests/integration.sh
+	dbus-run-session -- tests/real_apps.sh
+	dbus-run-session -- tests/sound.sh
 	tests/bus_watch.sh
 
 # The panel widget and the KWin script in real Plasma: a widget viewer with no screen, and
@@ -54,3 +63,4 @@ integration:
 plasma:
 	tests/plasma_widget.sh
 	tests/real_kwin.sh
+	tests/real_service.sh

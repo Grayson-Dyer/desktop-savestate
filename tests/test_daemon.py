@@ -5,6 +5,7 @@ class Obj:
 dbus.service.Object = Obj
 dbus.service.method = lambda *a, **k: (lambda f: f)
 dbus.service.signal = lambda *a, **k: (lambda f: f)
+dbus.Array = lambda items, signature=None: list(items); dbus.UInt32 = int
 dbus.lowlevel = types.ModuleType("dbus.lowlevel"); dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED = 1; dbus.lowlevel.HANDLER_RESULT_HANDLED = 0
 dbus.mainloop = types.ModuleType("dbus.mainloop"); glibmod = types.ModuleType("dbus.mainloop.glib")
 glibmod.DBusGMainLoop = lambda **k: None
@@ -61,8 +62,9 @@ for _k in [k for k in os.environ if k.startswith("SAVESTATE_")]:
     del os.environ[_k]
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
 # (nor its KDE settings: CachyOS, for one, has its own defaults in XDG_CONFIG_DIRS)
-os.environ.pop("XDG_CONFIG_HOME", None); os.environ["XDG_CONFIG_DIRS"] = tempfile.mkdtemp()
-d = types.ModuleType("d"); exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), d.__dict__)
+for _k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "WAYLAND_DISPLAY"): os.environ.pop(_k, None)
+os.environ["XDG_CONFIG_DIRS"] = tempfile.mkdtemp()
+d = types.ModuleType("d"); exec(compile(open("lib/savestate_daemon.py").read(), "daemon", "exec"), d.__dict__)
 UID = os.getuid()
 d.FREEZE_DELAY = 0   # most tests: freeze immediately; the delay is tested at the end
 # The older tests: frozen apps move to swap 2 minutes after freezing, one at a time
@@ -109,20 +111,20 @@ assert fz("app-floorp-1.scope")=="1" and fz("app-code-2.scope")=="0"
 # User clicks the Floorp launcher on Desktop 3 -> new scope app-floorp-50 -> old copy wakes
 d.on_unit_new("app-floorp-50.scope", "/x")
 assert fz("app-floorp-1.scope")=="0", "relaunch must wake the frozen copy"
-assert len(timers)==1
+assert len(delay_timers)==1, "looked at again when its few seconds are over"
 # unrelated launches don't wake anything
 d.on_unit_new("app-org.kde.kwrite@abc.service"); d.on_unit_new("run-p1-i1.scope"); d.on_unit_new("plasma-foo.service")
-assert len(timers)==1
+assert len(delay_timers)==1
 # Floorp opens the new window on Desktop 3 -> it stays awake after grace ends
 upd("Desktop 3", [[101, False, "Desktop 1", "floorp", "GitHub"], [101, False, "Desktop 2", "floorp", "YouTube"],
                   [101, True, "Desktop 3", "floorp", "New Tab"], [102, True, "Desktop 3", "code", "main.py"], [104, False, "Desktop 4", "game", "Game"]])
-d.grace.clear(); timers.pop()()
+d.grace.clear(); delay_timers.pop()()
 assert fz("app-floorp-1.scope")=="0"
 # If instead no window appeared (e.g. link opened elsewhere), grace end re-freezes it
 upd("Desktop 3", [[101, False, "Desktop 1", "floorp", "GitHub"], [102, True, "Desktop 3", "code", "main.py"]])
 assert fz("app-floorp-1.scope")=="1"
 d.on_unit_new("app-floorp-51.scope"); assert fz("app-floorp-1.scope")=="0"
-d.grace.clear(); timers.pop()(); assert fz("app-floorp-1.scope")=="1", "re-frozen after grace"
+d.grace.clear(); delay_timers.pop()(); assert fz("app-floorp-1.scope")=="1", "re-frozen after grace"
 
 # Explain output
 open(os.path.join(tmp,"app-floorp-1.scope","cgroup.events"),"w").write("populated 1\nfrozen 1\n")
@@ -202,7 +204,9 @@ print("keep toggle OK", notes[:2])
 # --- v4: 2-second freeze delay (thaw stays instant) ---
 clock = [1000.0]
 wall = [1_000_000.0]
-d.time = types.SimpleNamespace(monotonic=lambda: clock[0], time=lambda: wall[0], sleep=lambda s: None)
+import time as _realtime
+d.time = types.SimpleNamespace(monotonic=lambda: clock[0], time=lambda: wall[0], sleep=lambda s: None,
+                               clock_gettime=_realtime.clock_gettime, CLOCK_BOOTTIME=_realtime.CLOCK_BOOTTIME)
 d.FREEZE_DELAY = 2.0; d.recheck.update(id=0, due=0.0)
 for n in d.frozen: d.set_frozen(n, False)
 d.frozen.clear(); d.pending.clear(); delay_timers.clear()
@@ -364,7 +368,7 @@ def on(desk, wins):
     return [[w[0], w[2] == "All desktops" or desk in w[7]] + w[2:] for w in wins]
 def go(desk):
     upd2(dict(DESKS)[desk], on(desk, W3))
-lookups.clear(); go("id1")
+go("id1"); lookups.clear(); go("id1")        # (a new app's other units are looked for once, and when it freezes)
 assert sorted(lookups) == [501, 502, 503], lookups
 
 # desktop parts: looked for right before a freeze, not on every update
@@ -388,7 +392,7 @@ assert "app-floorp-desktop-3-777.scope" not in d.protected
 d.critical_in = _crit; d.scope_of = _scope
 
 # moving memory to swap: one timer per freeze, stale timers ignored, nothing polls
-assert "time.sleep(10)" not in _real_open("lib/desktop-savestate-daemon").read()
+assert "time.sleep(10)" not in _real_open("lib/savestate_daemon.py").read()
 _real_open(d.EXCLUDE_FILE, "w").write("vesktop\nkonsole\n")   # as by default: Konsole never freezes
 for n in list(d.frozen): d.set_frozen(n, False)
 d.frozen.clear(); reclaim_timers.clear(); d.RECLAIM_AFTER = 120
@@ -429,10 +433,19 @@ _real_open(d.LAYOUT_FILE, "w").write(json.dumps({"session_end": 1, "desktops": D
     {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 2}]}))
 d.load_restore("kwin-D"); assert d.restore["until"] > clock[0]
 assert d.place(602, "konsole", "~ : fish", "{k9}", False) == "all"
-assert d.place(601, "code", "Visual Studio Code", "{c9}", False) == "id2"     # a guess: keep going
 assert d.restore["until"] > clock[0] and d.place(601, "gimp", "x", "{g9}", False) == ""
-assert d.place(601, "code", "api", "{c9}", True) == "id2"                       # guess confirmed
+assert d.place(601, "code", "Visual Studio Code", "{c9}", False) == "id2"     # its only one: no title needed
 assert d.place(601, "gimp", "x", "{g10}", False) == "done" and d.restore["until"] == 0.0
+# two windows of an app on two desktops: a guess goes on until the titles settle it
+os.remove(d.RESTORED_MARK)
+_real_open(d.LAYOUT_FILE, "w").write(json.dumps({"session_end": 1, "desktops": DESKS, "windows": [
+    {"cls": "code", "title": "api", "desktops": ["id2"], "all": False, "floorp": None, "removed_at": None, "order": 1},
+    {"cls": "code", "title": "blog", "desktops": ["id4"], "all": False, "floorp": None, "removed_at": None, "order": 2}]}))
+d.load_restore("kwin-E"); assert d.restore["until"] > clock[0]
+assert d.place(601, "code", "Welcome", "{c10}", False) == "id2" and d.place(601, "code", "api", "{c11}", False) == "id4"
+assert d.restore["until"] > clock[0] and d.place(601, "gimp", "x", "{g11}", False) == "", "guesses: keep going"
+assert d.place(601, "code", "api", "{c11}", True) == "id2" and d.place(601, "code", "blog", "{c10}", True) == "id4"
+assert d.place(601, "gimp", "x", "{g12}", False) == "done" and d.restore["until"] == 0.0
 assert d.floorp_restore_next() == ""
 # the logout listener must never let the D-Bus library answer (monitors may not send)
 msg = types.SimpleNamespace(get_interface=lambda: "org.kde.KWin.Session", get_member=lambda: "aboutToSaveSession",
@@ -440,13 +453,13 @@ msg = types.SimpleNamespace(get_interface=lambda: "org.kde.KWin.Session", get_me
 assert d.on_monitor_message(None, msg) == dbus.lowlevel.HANDLER_RESULT_HANDLED
 other = types.SimpleNamespace(get_interface=lambda: "org.example.Other", get_member=lambda: "Foo", get_args_list=lambda: [])
 assert d.on_monitor_message(None, other) == dbus.lowlevel.HANDLER_RESULT_HANDLED
-assert "set_exit_on_disconnect(False)" in _real_open("lib/desktop-savestate-daemon").read()
+assert "set_exit_on_disconnect(False)" in _real_open("lib/savestate_daemon.py").read()
 d.session_ending(False)
 print("performance changes OK")
 
 # --- 1.1.2: telling logins apart -------------------------------------------------------
 kwin_pid = [os.getpid()]
-d.session_bus = types.SimpleNamespace(call_blocking=lambda *a: kwin_pid[0])
+d.session_bus = types.SimpleNamespace(call_blocking=lambda *a, **k: kwin_pid[0])
 def fresh_state():
     d.restore.update(until=0.0, pool=[], saved_desktops=[], floorp=[], claimed=set(), assigned={}, placed=set())
     d.kwin.update(key=None, recheck=True)
@@ -487,6 +500,8 @@ d.SaveState().Update(json.dumps({"script": 3, "current": "Desktop 1", "desktops"
 assert d.report["kwin_script"].startswith("from before 1.5")
 assert d.script_misses(d.report["kwin_script"]) == "private desktops aren't kept private"
 d.SaveState().Update(json.dumps({"script": 4, "current": "Desktop 1", "desktops": DESKS, "windows": on("id1", W3)}))
+assert d.report["kwin_script"].startswith("from before 1.6")
+d.SaveState().Update(json.dumps({"script": 5, "current": "Desktop 1", "desktops": DESKS, "windows": on("id1", W3)}))
 assert d.report["kwin_script"] == "current"
 # the doctor report
 rep_ = json.loads(d.doctor_report())
@@ -494,6 +509,7 @@ for k in ("version", "kwin_script", "remembering", "saved_windows", "restore", "
     assert k in rep_, k
 assert rep_["version"] == d.VERSION and rep_["restore"].startswith("in progress")
 new_kwin.kill(); new_kwin.wait()
+d.restore["settle"] = 0.0             # (the login is over: apps freeze as usual)
 print("login detection OK")
 
 # --- 1.1.3: restore only right after a real login -----------------------------------
@@ -562,10 +578,10 @@ locker.wait()
 relogin(3, LAYOUT4); assert floorp_timers
 d.start_fresh_session(); assert not floorp_timers and d.floorp_timer["id"] == 0
 # Floorp is opened with the session's current environment (systemd's), over our own
-d.session_bus = types.SimpleNamespace(call_blocking=lambda *a: ["WAYLAND_DISPLAY=wayland-9", "SESSION_MANAGER=local/x:@/tmp/.ICE-unix/1", "junk"])
+d.session_bus = types.SimpleNamespace(call_blocking=lambda *a, **k: ["WAYLAND_DISPLAY=wayland-9", "SESSION_MANAGER=local/x:@/tmp/.ICE-unix/1", "junk"])
 env = d.session_environment()
 assert env["WAYLAND_DISPLAY"] == "wayland-9" and env["SESSION_MANAGER"].endswith("/1") and env["HOME"] == os.environ["HOME"]
-def no_bus(*a): raise RuntimeError("no systemd here")
+def no_bus(*a, **k): raise RuntimeError("no systemd here")
 d.session_bus = types.SimpleNamespace(call_blocking=no_bus)
 assert d.session_environment() == dict(os.environ)
 print("floorp reopening OK")
@@ -862,7 +878,7 @@ def fresh_daemon(**env):
     os.environ.update(env)
     try:
         m = types.ModuleType("m")
-        exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), m.__dict__)
+        exec(compile(open("lib/savestate_daemon.py").read(), "daemon", "exec"), m.__dict__)
         return m
     finally:
         for k in env:
@@ -897,6 +913,9 @@ block = tmpl[tmpl.index("# (low-ram) Percent"):tmpl.index("# (frozen)")]
 assert block.rstrip("\n") in new_conf and d.OLD_GAME_LINE not in new_conf.split("\n"), new_conf
 assert d.GAME_KEEP_FREE == 25.0 and len(said) == 1 and said[0].startswith("settings: games now keep the normal 25% free"), said
 said.clear(); d.update_settings(); assert not said and open(_settings).read() == new_conf, "once"
+dotfile = tempfile.mktemp(); os.replace(_settings, dotfile); open(dotfile, "w").write(old_conf); os.symlink(dotfile, _settings)
+d.update_settings(); assert os.path.islink(_settings) and open(dotfile).read() == new_conf, "a link stays one"
+os.remove(_settings); said.clear()
 open(_settings, "w").write(old_conf.replace("=50", "=60")); os.environ["SAVESTATE_GAME_KEEP_FREE"] = "60"
 d.GAME_KEEP_FREE = 60.0; d.update_settings()
 assert not said and d.GAME_KEEP_FREE == 60.0 and "=60" in open(_settings).read(), "your own value stays"
@@ -948,7 +967,7 @@ assert not d.swaps and timer_secs["check_memory"] == 1
 # RAM runs low: swap-first apps go first, then the biggest, which gets every free process
 # (sharing its work); keep-in-ram never moves
 amounts = []; _spawn = d.spawn_reclaim
-d.spawn_reclaim = lambda path, amount: amounts.append((path.split("/")[-2], amount)) or _spawn(path, amount)
+d.spawn_reclaim = lambda work, go: amounts.extend((p.split("/")[-2], a) for p, a in work) or _spawn(work, go)
 free[0] = 6 * GiB; logs.clear(); mem_timers.pop()()
 assert any(l.startswith("low RAM: 6.0 GiB free, keeping 8.0 GiB free: moving") for l in logs), logs
 assert set(d.swaps) == {"app-first-5.scope", "app-huge-1.scope"} and len(d.swap_pids) == 4, d.swaps
@@ -1035,7 +1054,7 @@ logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
 sent = []
 d.service[0] = types.SimpleNamespace(Changed=lambda news: sent.append(json.loads(news)))
 d.report.update(watch_launches=True, watch_logout=True, watch_shutdown=True, kwin_script="current")
-def upd4(wins, **more): d.SaveState().Update(json.dumps(dict({"current": "Desktop 1", "windows": wins, "script": 4}, **more)))
+def upd4(wins, **more): d.SaveState().Update(json.dumps(dict({"current": "Desktop 1", "windows": wins, "script": 5}, **more)))
 for n in list(d.frozen): d.unfreeze(n)
 d.trouble.clear(); d.trouble_timer["id"] = 0; trouble_timers.clear(); widget_timers.clear(); d.widget.update(timer=0, sent=None)
 def tell():
@@ -1154,6 +1173,359 @@ d.swap_room = lambda: (8 * GiB, 6 * GiB); d.note_swap_room(); assert d.problems(
 for n in list(d.frozen): d.unfreeze(n)
 tell(); d.service[0] = None; d.log = _log
 print("panel widget OK")
+
+# --- 1.6: apps in several pieces, and by their real names ----------------------------------
+# Chromium and Electron ask systemd for a scope named after their main process and move only
+# that process there: the rest (pages, GPU, network) stays in the unit the app was started in
+logs = []; _log = d.log; d.log = lambda *a: logs.append(" ".join(map(str, a)))
+for n in list(d.frozen): d.unfreeze(n)
+d.apps.clear(); d.pending.clear(); d.kept.clear(); d.protected.clear(); d.grace.clear(); d.FREEZE_DELAY = 0
+_real_open(d.EXCLUDE_FILE, "w").write(""); _real_open(d.RULES_FILE, "w").write("")
+d.CRITICAL.discard(_real_open("/proc/self/comm").read().strip())      # (python isn't a piece of the desktop any more)
+assert d.plain(r"app-visual\x2dstudio\x2dcode@ab.service") == "app-visual-studio-code@ab.service"
+assert d.plain(r"app-caf\xc3\xa9-1.scope") == "app-café-1.scope" and d.escape("visual-studio-code") == r"visual\x2dstudio\x2dcode"
+assert d.app_id(r"app-visual\x2dstudio\x2dcode@ab.service") == "visual-studio-code"
+assert d.menu_id("app-com.anthropic.Claude-77.scope") == "com.anthropic.Claude"
+def tree(code):
+    """A process whose children do what `code` says; its own and their pids."""
+    p = _sp.Popen([sys.executable, "-c", code], stdout=_sp.PIPE, stdin=_sp.PIPE, text=True)
+    return p, [p.pid] + [int(x) for x in p.stdout.readline().split()]
+SLEEP = "import subprocess,sys; k=[subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)','--ty'+'pe=zygote']) for _ in range(%d)]; print(*(c.pid for c in k), flush=True); sys.stdin.read(); [c.kill() for c in k]"
+def unit(name, pids, **more):
+    mk(name); _real_open(os.path.join(tmp, name, "cgroup.procs"), "w").write("".join(f"{p}\n" for p in pids))
+    for p in pids: pidmap[p] = name
+    for f, v in more.items(): _real_open(os.path.join(tmp, name, f.replace("_", ".", 1) if f.startswith("memory") else f), "w").write(str(v))
+app, (main_, kid1, kid2) = tree(SLEEP % 2)
+SCOPE, HOME_UNIT = f"app-org.chromium.Chromium-{main_}.scope", "app-vesktop@5e0c.service"
+unit(SCOPE, [main_], memory_current=200 << 20); unit(HOME_UNIT, [kid1, kid2], memory_current=700 << 20)
+def win(pid, vis, cls, title="t", desk="Desktop 2", kind="normal", ids=("id2",), wid=None, small=False, app_=""):
+    return [pid, vis, desk, cls, title, kind, False, list(ids), wid or f"{{{pid}}}", small, app_]
+def upd6(wins, cur="Desktop 1", **more):
+    out = d.SaveState().Update(json.dumps(dict({"current": cur, "desktops": DESKS, "windows": wins, "script": 5}, **more)))
+    return json.loads(out) if out else None
+VES = win(main_, False, "vesktop", "Discord", app_="vesktop")
+assert d.kin_of(SCOPE) == [HOME_UNIT], d.kin_of(SCOPE)
+upd6([VES])
+assert fz(SCOPE) == "1" and fz(HOME_UNIT) == "1", "the whole app freezes, not only its main process"
+assert d.frozen[SCOPE]["kin"] == [HOME_UNIT] and f"freeze {SCOPE}  (with {HOME_UNIT})" in logs
+# its memory counts, and moves to swap, as one app
+d._desktop_entries.clear(); _real_open(f"{data}/applications/vesktop.desktop", "w").write("[Desktop Entry]\nName=Vesktop\nIcon=ves\n")
+o = json.loads(d.SaveState().Overview())["apps"]
+assert len(o) == 1 and o[0]["ram"] == 900 << 20 and o[0]["name"] == "Vesktop" and o[0]["id"] == "vesktop", o
+assert "vesktop " in d.explain() and "org.chromium" not in d.explain()
+amounts = []; _spawn = d.spawn_reclaim
+d.spawn_reclaim = lambda work, go: amounts.append([(p.split("/")[-2], a >> 20) for p, a in work]) or _spawn(work, go)
+d.SWAP_JOBS = 4; d.queue_swap(SCOPE); finish_children()
+assert len(amounts) == 3 and sum(a for w in amounts for _n, a in w) == 900, amounts
+assert {n for w in amounts for n, _a in w} == {SCOPE, HOME_UNIT}, "both of its groups"
+assert d.frozen[SCOPE]["reclaimed"] and f"swap   {SCOPE}  900 MiB -> 900 MiB in RAM" in logs
+d.spawn_reclaim = _spawn
+# two apps move at once, and systemd puts the first one's helper in its group before the
+# second's: that one starts, though the other is still waiting
+asked = []; d.session_bus = types.SimpleNamespace(call_async=lambda *a, **k: asked.append(a))
+for n in ("app-tiny-3.scope", "app-mid-2.scope"):
+    d.set_frozen(n, True); d.frozen[n] = {"since": clock[0], "reclaimed": False, "reclaim_timer": 0, "kin": []}
+    _real_open(os.path.join(tmp, n, "memory.reclaim"), "w").close(); d.swap_queue.append(n)
+d.start_swaps(); assert len(asked) == 2 and len(child_watches) >= 2, "each app's helpers get a group"
+assert asked[0][3] == "StartTransientUnit" and asked[0][5][2][0] == ("Slice", "savestate.slice") and \
+    asked[0][5][2][1] == ("PIDs", sorted(d.swaps["app-tiny-3.scope"]["pids"])), asked[0]
+_time.sleep(0.2); assert not _real_open(os.path.join(tmp, "app-tiny-3.scope", "memory.reclaim")).read(), "waiting for systemd"
+asked[0][6]()
+for _ in range(200):
+    if _real_open(os.path.join(tmp, "app-tiny-3.scope", "memory.reclaim")).read(): break
+    _time.sleep(0.01)
+assert _real_open(os.path.join(tmp, "app-tiny-3.scope", "memory.reclaim")).read(), "it starts by itself"
+assert not _real_open(os.path.join(tmp, "app-mid-2.scope", "memory.reclaim")).read(); asked[1][7]("no systemd"); finish_children()
+assert _real_open(os.path.join(tmp, "app-mid-2.scope", "memory.reclaim")).read() and not d.gates, "an error: it runs where it is"
+for n in ("app-tiny-3.scope", "app-mid-2.scope"): d.unfreeze(n)
+# messages piling up for a process in its other unit: the whole app gets to read them
+assert d.frozen_app(HOME_UNIT) == SCOPE and d.frozen_app("app-other-1.scope") is None and d.frozen_app(None) is None
+d.drain(SCOPE, "a test"); assert fz(SCOPE) == "0" and fz(HOME_UNIT) == "0"
+answer[0] = stats(drained=True); d.session_bus = types.SimpleNamespace(call_blocking=bus_call)
+while refreeze_timers: refreeze_timers.pop()()
+assert fz(SCOPE) == "1" and fz(HOME_UNIT) == "1" and d.frozen[SCOPE]["reclaimed"]
+# ...and if that brought much of it back into RAM, it can move again
+_real_open(os.path.join(tmp, SCOPE, "memory.current"), "w").write(str(10 << 20)); d.frozen[SCOPE]["left"] = 710 << 20
+_real_open(os.path.join(tmp, HOME_UNIT, "memory.current"), "w").write(str(900 << 20))
+d.drain(SCOPE, "a test"); mem_timers.clear(); d.memwatch["timer"] = 0
+while refreeze_timers: refreeze_timers.pop()()
+assert not d.frozen[SCOPE]["reclaimed"] and len(mem_timers) == 1
+# something else thawed only its other unit: frozen again (looked at every 5 s)
+_real_open(os.path.join(tmp, HOME_UNIT, "cgroup.freeze"), "w").write("0"); clock[0] += 6; upd6([VES])
+assert fz(HOME_UNIT) == "1"
+upd6([win(main_, True, "vesktop")]); assert fz(SCOPE) == "0" and fz(HOME_UNIT) == "0", "and thaws whole"
+# the never-freeze list and rules go by all its names: the unit it was started in...
+_real_open(d.EXCLUDE_FILE, "w").write("vesktop\n"); upd6([VES]); assert fz(SCOPE) == "0" and fz(HOME_UNIT) == "0"
+assert 'on never-freeze list ("vesktop")' in d.explain()
+_real_open(d.EXCLUDE_FILE, "w").write("discord\nspotify\n"); _real_open(d.RULES_FILE, "w").write("vesktop keep-in-ram\n")
+upd6([VES]); assert fz(SCOPE) == "1" and d.app_rules(SCOPE) == {"keep-in-ram": True}
+# launching it again wakes it: its menu entry is known by its other unit...
+d.on_unit_new("app-vesktop@77aa.service"); assert fz(SCOPE) == "0" and fz(HOME_UNIT) == "0"
+d.grace.clear(); d.reapply(); assert fz(SCOPE) == "1"
+# ...and an Electron app started from a terminal, by the program it runs
+twin = _sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"]); other = _sp.Popen(["sleep", "60"])
+d.on_unit_new(f"app-org.chromium.Chromium-{other.pid}.scope"); assert fz(SCOPE) == "1", "another program"
+d.on_unit_new(f"app-org.chromium.Chromium-{twin.pid}.scope"); assert fz(SCOPE) == "0", "the same one"
+assert any("you launched Vesktop again" in l for l in logs), logs[-3:]
+twin.kill(); other.kill(); twin.wait(); other.wait()
+upd6([])
+assert SCOPE not in d.apps, "closed: forgotten"
+# only what's the app's own: not a terminal or a launcher it was started from
+term, (tmain, tkid) = tree(SLEEP % 1)
+unit(f"app-org.chromium.Chromium-{tmain}.scope", [tmain]); unit("app-term@1.service", [tkid, os.getpid()])
+assert d.kin_of(f"app-org.chromium.Chromium-{tmain}.scope") == [], "something else lives in that unit"
+unit("app-term@1.service", [tkid])
+assert d.kin_of(f"app-org.chromium.Chromium-{tmain}.scope") == ["app-term@1.service"]
+assert d.kin_of(f"app-org.chromium.Chromium-{tmain}.scope", {"app-term@1.service"}) == [], "it has windows of its own"
+helper = _sp.Popen(["sleep", "60"]); unit("app-helper@1.service", [helper.pid]); unit(f"app-org.chromium.Chromium-{os.getpid()}.scope", [os.getpid()])
+assert d.kin_of(f"app-org.chromium.Chromium-{os.getpid()}.scope") == [], "a program it started isn't a piece of it"
+helper.kill(); helper.wait(); del pidmap[os.getpid()]
+assert d.kin_of("app-steam@autostart.service") == [] and d.kin_of(f"app-foo-{os.getpid()}.scope") == [], "not one of those apps"
+term.stdin.close(); term.wait()
+# a script the app was started with counts as its own (Arch's /usr/bin/vesktop is one)
+script = os.path.join(tempfile.mkdtemp(), "vesktop"); _real_open(script, "w").write(f"#!/bin/bash\nsleep 60 &\necho $!\n{sys.executable} -c \"{SLEEP % 1}\"\nkill %1\n"); os.chmod(script, 0o755)
+wrap = _sp.Popen([script], stdout=_sp.PIPE, stdin=_sp.PIPE, text=True)
+beside, wkid = int(wrap.stdout.readline()), int(wrap.stdout.readline()); wmain = d.parent_of(wkid)
+unit(f"app-org.chromium.Chromium-{wmain}.scope", [wmain]); unit("app-wrapped@1.service", [wrap.pid, wkid])
+assert d.parent_of(wmain) == wrap.pid and d.kin_of(f"app-org.chromium.Chromium-{wmain}.scope") == ["app-wrapped@1.service"]
+unit("app-wrapped@1.service", [wrap.pid, wkid, beside])
+assert d.kin_of(f"app-org.chromium.Chromium-{wmain}.scope") == [], "the script started something else, too"
+wrap.stdin.close(); wrap.wait(); wrap.stdout.close()
+# ...but not a launcher that happens to have a browser inside (Steam)
+steam = _sp.Popen([sys.executable, "-c", f"import subprocess,sys; subprocess.run([sys.executable, '-c', {SLEEP % 1!r}])"], stdout=_sp.PIPE, stdin=_sp.PIPE, text=True)
+skid = int(steam.stdout.readline()); smain = d.parent_of(skid)
+unit(f"app-org.chromium.Chromium-{smain}.scope", [smain]); unit("app-steam@1.service", [steam.pid, skid])
+assert d.kin_of(f"app-org.chromium.Chromium-{smain}.scope") == [], "Steam isn't a piece of its browser"
+steam.stdin.close(); steam.wait(); steam.stdout.close()
+# ...and two apps started by one script (they share an Electron, too) aren't pieces of each other
+two = _sp.Popen(["bash", "-c", f"{sys.executable} -c \"{SLEEP % 1}\" < /dev/fd/9 & {sys.executable} -c \"{SLEEP % 1}\" < /dev/fd/9 & wait"],
+                stdout=_sp.PIPE, stdin=_sp.PIPE, text=True, preexec_fn=lambda: os.dup2(0, 9), pass_fds=(9,))
+k1, k2 = int(two.stdout.readline()), int(two.stdout.readline()); m1, m2 = d.parent_of(k1), d.parent_of(k2)
+for m in (m1, m2): unit(f"app-org.chromium.Chromium-{m}.scope", [m])
+unit("app-both@1.service", [two.pid, k1, k2]); assert m1 != m2 and d.parent_of(m1) == d.parent_of(m2) == two.pid
+assert [d.kin_of(f"app-org.chromium.Chromium-{m}.scope") for m in (m1, m2)] == [[], []], "the other one's pages would freeze with it"
+two.stdin.close(); two.wait(); two.stdout.close()
+# one that only has the name Electron apps share goes by its window class
+unit(f"app-org.chromium.Chromium-{main_}.scope", [main_]); shutil.rmtree(os.path.join(tmp, HOME_UNIT)); unit(SCOPE, [main_, kid1, kid2])
+_real_open(d.EXCLUDE_FILE, "w").write("vesk\n"); _real_open(d.RULES_FILE, "w").write("")
+upd6([VES]); assert fz(SCOPE) == "0" and d.app_word(SCOPE) == "vesktop" and d.app_label(SCOPE) == "Vesktop"
+# ...but apps with a name of their own don't: a word can still let a game freeze with "steam" on the list
+mk("run-p77-i77.scope"); pidmap[901] = "run-p77-i77.scope"
+_real_open(d.EXCLUDE_FILE, "w").write("steam\nobs\n"); mk("app-obsidian-5.scope"); mk("app-com.obsproject.Studio-6.scope")
+pidmap.update({902: "app-obsidian-5.scope", 903: "app-com.obsproject.Studio-6.scope"})
+upd6([win(901, False, "steam_app_730"), win(902, False, "obsidian"), win(903, False, "obs")])
+assert fz("run-p77-i77.scope") == "1", "its class isn't its name"
+assert fz("app-obsidian-5.scope") == "1", '"obs" on the list is OBS Studio, not Obsidian'
+assert fz("app-com.obsproject.Studio-6.scope") == "0"
+_real_open(d.EXCLUDE_FILE, "w").write("obsidian\n"); upd6([win(902, False, "obsidian")]); assert fz("app-obsidian-5.scope") == "0"
+app.stdin.close(); app.wait(); app.stdout.close(); term.stdout.close()
+_real_open(d.EXCLUDE_FILE, "w").write(""); upd6([])
+print("apps in several pieces OK")
+
+# --- 1.6: rules for apps on several desktops, and minimized ones --------------------------
+_real_open(d.RULES_FILE, "w").write("claude all-desktops\nmail desktops=1,Desktop 9,4\ndolphin desktops=99\nmid freeze-minimized\n")
+assert d.parse_rules("a desktops=\nb all-desktops=1\n") == [], "not settings"
+assert d.parse_rules("a desktops=2,General freeze-minimized\n") == [("a", {"desktops": ["2", "general"], "freeze-minimized": True})]
+_real_open(d.RULES_FILE, "w").write("claude all-desktops\nmail desktops=1,4\ndolphin desktops=99\nmid freeze-minimized\n")
+news = upd6([], heard=0)
+assert news == {"heard": d.script_news["heard"], "pins": [["claude", "all"], ["mail", ["id1", "id4"]]],
+                "minimized": True, "prompts": True}, news
+assert upd6([], heard=news["heard"]) is None, "told once"
+assert upd6([], heard=0) == news, "and again to a script that was reloaded"
+assert upd6([], heard=news["heard"], script=4) is None, "an older script: it wouldn't know what to do"
+_time.sleep(0.02); _real_open(d.RULES_FILE, "w").write("mid freeze-minimized\n")
+again = upd6([], heard=news["heard"]); assert again["pins"] == [] and again["heard"] > news["heard"], "rules changed"
+MID = lambda **k: win(801, True, "mid", desk="All desktops", ids=(), **k)
+upd6([MID()]); assert fz("app-mid-2.scope") == "0", "on every desktop: always in sight"
+upd6([MID(small=True)]); assert fz("app-mid-2.scope") == "1", "minimized: it freezes, on this desktop too"
+assert "all its windows are minimized (rules.txt)" in d.explain()
+upd6([MID(small=True), win(801, True, "mid", wid="{2}")]); assert fz("app-mid-2.scope") == "0", "another window of it isn't"
+_real_open(d.RULES_FILE, "w").write(""); upd6([MID(small=True)]); assert fz("app-mid-2.scope") == "0", "only with the rule"
+# Meta+Shift+K: the script moves the windows, the service writes the rule down (one at a time)
+os.environ["SAVESTATE_DATA_DIR"] = os.path.abspath("share"); told = []; d.osd = told.append; asks = []; _ask = d.ask_report; d.ask_report = lambda: asks.append(1)
+d.keep_everywhere(801, "Mid", True); d.keep_everywhere(800, "huge", True)
+assert len(child_watches) == 1, "one change to rules.txt at a time"; finish_children()
+assert rule_lines() == ["mid all-desktops", "huge all-desktops"] and asks == [1], (rule_lines(), asks)
+assert told == ["mid: on every desktop, also next time", "Huge App: on every desktop, also next time"], told
+o = json.loads(d.SaveState().Overview())["shared"]
+assert o == [{"scope": "app-mid-2.scope", "name": "mid", "icon": "mid", "desktop": "All desktops", "rule": True, "all": True, "fixed": False}], o
+d.SaveState().Everywhere("app-mid-2.scope", False); finish_children(); assert rule_lines() == ["huge all-desktops"], rule_lines()
+d.SaveState().Everywhere("app-nope.scope", True); assert not child_watches
+_real_open(d.RULES_FILE, "w").write("hu all-desktops\n"); d.keep_everywhere(800, "huge", False); finish_children()
+assert rule_lines() == [] and told[-1] == "Huge App: only on this desktop", "whatever word had put it there"
+mk("app-floorp-desktop-2-9.scope"); pidmap[909] = "app-floorp-desktop-2-9.scope"; upd6([win(909, True, "floorp")])
+d.keep_everywhere(909, "floorp", True); assert not child_watches and told[-1].endswith(": on every desktop"), "every copy has that name"
+d.ask_report = _ask; os.environ.pop("SAVESTATE_DATA_DIR"); _real_open(d.RULES_FILE, "w").write("")
+print("apps on several desktops OK")
+
+# --- 1.6: a frozen app is woken when something's asked of it --------------------------------
+upd6([win(802, False, "tiny")]); assert fz("app-tiny-3.scope") == "1"
+delay_timers.clear(); d.recheck.update(id=0, due=0.0)
+d.SaveState().NotResponding(802); assert fz("app-tiny-3.scope") == "0" and "woken a moment ago" in d.explain()
+assert len(delay_timers) == 1 and timer_secs["_recheck"] == d.GRACE + 0.1
+upd6([win(802, False, "tiny")]); assert fz("app-tiny-3.scope") == "0", "for a few seconds"
+clock[0] += d.GRACE + 0.1; delay_timers.pop()(); assert fz("app-tiny-3.scope") == "1"
+names_asked = []
+def who(_n, _p, _i, method, _s="", args=(), **k):
+    names_asked.append(args[0])
+    if args[0] == "org.nobody": raise RuntimeError("no such name")
+    return 802
+d.session_bus = types.SimpleNamespace(call_blocking=who)
+call_ = lambda i, m, dest=":1.7": types.SimpleNamespace(get_interface=lambda: i, get_member=lambda: m, get_args_list=lambda: [],
+                                                         get_destination=lambda: dest)
+d.on_monitor_message(None, call_("org.kde.StatusNotifierItem", "Activate", "org.nobody")); assert fz("app-tiny-3.scope") == "1"
+assert d.on_monitor_message(None, call_("org.kde.StatusNotifierItem", "Activate")) == dbus.lowlevel.HANDLER_RESULT_HANDLED
+assert fz("app-tiny-3.scope") == "0", "a click on its tray icon"
+names_asked.clear(); d.on_monitor_message(None, call_("com.canonical.dbusmenu", "Event")); assert not names_asked, "nothing frozen: nothing to look up"
+d.grace.clear(); upd6([])
+print("woken when asked OK")
+
+# --- 1.6: what you copied can be pasted: the app it's in stays awake ------------------------
+d.FREEZE_DELAY = 0; clock[0] += 100
+d.on_copy(); assert d.clip["scope"] is None
+clock[0] += 3
+upd6([win(802, False, "tiny"), win(801, False, "mid")], used=[[801, 1000], [802, 60000]])
+assert fz("app-tiny-3.scope") == "0" and fz("app-mid-2.scope") == "1", "copied in the app used at that moment"
+assert "you copied something in it: awake 4 min 57 s to paste it" in d.explain(), d.explain()
+clock[0] += d.PASTE_FOR; d.reapply(); assert fz("app-tiny-3.scope") == "1", "not forever"
+upd6([win(802, True, "tiny")]); d.on_copy(); upd6([win(802, False, "tiny")], used=[[802, 10]]); assert fz("app-tiny-3.scope") == "0"
+d.on_copy(); clock[0] += 1; upd6([win(802, False, "tiny")], used=[[999, 1100]]); assert fz("app-tiny-3.scope") == "1", "copied elsewhere since"
+d.on_copy(); upd6([win(802, False, "tiny")]); assert fz("app-tiny-3.scope") == "1", "a script that doesn't say: as before"
+d.clip.update(at=-1e9, scope=None); upd6([])
+print("copy and paste OK")
+
+# --- 1.6: an app that plays through PipeWire itself leaves the sound card first -------------
+tool = tempfile.mktemp(); calls = tempfile.mktemp()
+_real_open(tool, "w").write(f"#!/bin/sh\necho $1 $(basename $2) >> {calls}\nmkdir -p $(dirname $2)\n[ $1 = park ] && : > $2 || rm -f $2\n"); os.chmod(tool, 0o755)
+d.SOUND_TOOL = tool; said = lambda: _real_open(calls).read().split("\n")[:-1] if os.path.exists(calls) else []
+player = _sp.Popen([sys.executable, "-c", "import ctypes,time; ctypes.CDLL(None).prctl(15, b'data-loop.0', 0, 0, 0); print('x', flush=True); time.sleep(60)"], stdout=_sp.PIPE)
+player.stdout.readline()
+assert not d.plays_itself("app-tiny-3.scope")
+_real_open(os.path.join(tmp, "app-tiny-3.scope", "cgroup.threads"), "w").write(f"{player.pid}\n"); assert d.plays_itself("app-tiny-3.scope")
+TINY = win(802, False, "tiny")
+upd6([TINY]); assert fz("app-tiny-3.scope") == "0" and "app-tiny-3.scope" in d.pending, "not yet: its sound first"
+upd6([TINY]); assert len(child_watches) == 1, "asked once"
+finish_children(); assert fz("app-tiny-3.scope") == "1" and said() == ["park app-tiny-3.scope"], said()
+upd6([win(802, True, "tiny")]); assert fz("app-tiny-3.scope") == "0", "thawed at once"
+finish_children(); assert said()[1:] == ["back app-tiny-3.scope"] and not d.sound, "and its sound comes back"
+# you're back before its sound is out of the way: never frozen, sound back
+upd6([TINY]); upd6([win(802, True, "tiny")]); finish_children()
+assert fz("app-tiny-3.scope") == "0" and said()[2:] == ["park app-tiny-3.scope", "back app-tiny-3.scope"] and not d.sound
+# nothing of it on the sound card after all: frozen, nothing to bring back
+_real_open(tool, "w").write(f"#!/bin/sh\necho $1 $(basename $2) >> {calls}\n"); upd6([TINY]); finish_children(); assert fz("app-tiny-3.scope") == "1"
+n = len(said()); upd6([win(802, True, "tiny")]); finish_children(); assert len(said()) == n and not d.sound
+# a service that ended in the middle: the next one (or savestate thaw-all) puts it back
+os.makedirs(d.SOUND_DIR, exist_ok=True); _real_open(os.path.join(d.SOUND_DIR, "app-x-1.scope"), "w").close()
+d.sound_back(); assert said()[n:] == ["back app-x-1.scope"]; shutil.rmtree(d.SOUND_DIR)
+# it can't be taken off the sound card: frozen, it would hold up all other sound, so it runs on
+_real_open(tool, "w").write(f"#!/bin/sh\necho $1 $(basename $2) >> {calls}\nexit 1\n"); n = len(said())
+upd6([TINY]); finish_children(); upd6([TINY]); assert fz("app-tiny-3.scope") == "0" and not child_watches and len(said()) == n + 1, "asked once"
+assert "frozen, it would hold up all other sound" in d.explain() and any("keeps running: it couldn't be taken off" in l for l in logs)
+assert json.loads(d.SaveState().Overview())["apps"][0]["why"] == "Frozen, it would hold up all other sound"
+upd6([win(802, True, "tiny")]); assert not d.sound and not child_watches, "nothing to put back"
+upd6([TINY]); finish_children(); assert len(said()) == n + 2, "tried again the next time"
+d.SOUND_TOOL = "/nonexistent/tool"; upd6([win(802, True, "tiny")]); upd6([TINY]); assert fz("app-tiny-3.scope") == "0", "nothing to do it with"
+upd6([]); assert not d.sound; player.kill(); player.wait(); player.stdout.close(); os.remove(os.path.join(tmp, "app-tiny-3.scope", "cgroup.threads"))
+print("sound out of the way OK")
+
+# --- 1.6: sleep, and logging in after a session that broke off -------------------------------
+saved_now = lambda: json.load(_real_open(d.LAYOUT_FILE))
+class Fd:
+    def __init__(self): self.r, self.w = os.pipe()
+    def take(self): return self.w
+    def open(self):
+        try: os.fstat(self.w); return True
+        except OSError: return False
+locks = []
+def ask_logind(*a, **k): locks.append(Fd()); a[6](locks[-1])
+d.system_bus[0] = types.SimpleNamespace(call_async=ask_logind); d.take_sleep_lock(); d.take_sleep_lock()
+assert len(locks) == 1 and locks[0].open() and d.sleep_lock[0] == locks[0].w, "logind waits for this file to close"
+saver, ran = tempfile.mktemp(), tempfile.mktemp(); _real_open(saver, "w").write(f"#!/bin/sh\necho saved >> {ran}\n"); os.chmod(saver, 0o755)
+d.PLASMA_SAVERS = ("/nonexistent", saver); d.session_bus = types.SimpleNamespace(call_blocking=no_bus)
+upd6([win(800, False, "huge", app_="huge"), win(801, True, "mid")]); assert fz("app-huge-1.scope") == "1"
+d.SWAP_WHEN = "frozen"; os.remove(os.path.join(tmp, "app-huge-1.scope", "memory.reclaim")); os.mkfifo(os.path.join(tmp, "app-huge-1.scope", "memory.reclaim"))
+d.queue_swap("app-huge-1.scope"); assert "app-huge-1.scope" in d.swaps
+d.on_prepare_sleep(True)
+assert saved_now()["asleep"] == wall[0] and locks[0].open(), "saved at once; Plasma's list next"
+assert timer_secs["_let_go_late"] == d.SLEEP_SAVE_MAX
+finish_children(); assert not locks[0].open() and _real_open(ran).read() == "saved\n", "done: it may sleep now"
+assert not d.swaps and not d.frozen["app-huge-1.scope"]["reclaimed"] and not any("stopped by signal" in l for l in logs)
+os.remove(os.path.join(tmp, "app-huge-1.scope", "memory.reclaim")); mk("app-huge-1.scope"); d.set_frozen("app-huge-1.scope", True)
+d.on_prepare_sleep(False); assert saved_now()["asleep"] is None and len(locks) == 2 and locks[1].open(), "awake: ready for the next time"
+finish_children(); assert d.frozen["app-huge-1.scope"]["reclaimed"], "the move to swap it broke off goes on"
+_real_open(plasma_rc, "w").write("[General]\nloginMode=restoreSavedSession\n"); d.on_prepare_sleep(True)
+assert not locks[1].open() and _real_open(ran).read() == "saved\n", "a session you saved by hand stays as it is"
+d.on_prepare_sleep(False); _real_open(plasma_rc, "w").write(saved_rc)
+d.on_prepare_shutdown(True); assert not d.frozen and saved_now()["session_end"] and not locks[2].open(), "shutdown: thawed, saved, go"
+d.on_prepare_shutdown(False); assert d.session_end[0] is None and d.ending["until"] == 0.0 and locks[3].open(), "called off"
+# a logout that was called off, and nobody told us: it doesn't count as the end for ever
+d.session_ending(True, "ending"); clock[0] += d.ENDING_HOLD + 1; upd6([win(800, False, "huge", app_="huge")]); assert d.session_end[0] is None
+# the computer never woke up: the next login knows, and offers what Plasma didn't reopen
+def session(asleep=None, end=None):
+    wins = [{"cls": c, "title": c, "desktops": ["id2"], "all": False, "floorp": f, "removed_at": None, "order": i, "app": a}
+            for i, (c, a, f) in enumerate([("huge", "huge", None), ("vesktop", "vesktop", None), ("floorp", "floorp", 2),
+                                           ("org.kde.kcm", "kcm_hidden", None), ("noentry", "noentry", None), ("mail", "mail", None)])]
+    return {"session_end": end, "asleep": asleep, "saved_at": 5, "desktops": DESKS, "windows": wins}
+_real_open(f"{data}/applications/kcm_hidden.desktop", "w").write("[Desktop Entry]\nName=Hidden\nNoDisplay=true\n")
+_real_open(f"{data}/applications/mail.desktop", "w").write("[Desktop Entry]\nName=Mail\n"); d._desktop_entries.clear()
+d.SWAP_WHEN = "low-ram"; offers = []; d.notify = lambda *a, **k: offers.append((a, k)) or 41
+sigs = []; d.session_bus = types.SimpleNamespace(call_blocking=no_bus, add_signal_receiver=lambda f, **k: sigs.append(f) or types.SimpleNamespace(remove=lambda: sigs.remove(f)))
+d.tracked.clear(); timers.clear(); relogin(3, session(asleep=4)); assert d.restore["lost"] == "sleep" and len(timers) == 1 and timer_secs["offer_reopen"] == d.OFFER_AFTER - 3
+relogin(3, session(end=5)); assert d.restore["lost"] == "" and len(timers) == 1, "a normal logout: nothing to offer"
+relogin(3, session()); assert d.restore["lost"] == "crash"
+upd6([win(800, True, "huge", app_="huge")])
+assert list(d.missing_apps()) == ["mail"], "Vesktop's unit is there: it's on its way"
+shutil.rmtree(os.path.join(tmp, "app-vesktop-3.scope"))
+assert d.missing_apps() == {"vesktop": ("Vesktop", f"{data}/applications/vesktop.desktop"), "mail": ("Mail", f"{data}/applications/mail.desktop")}, d.missing_apps()
+_real_open(plasma_rc, "w").write("[General]\nexcludeApps=floorp,mail\n"); assert list(d.missing_apps()) == ["vesktop"], "left out in Plasma's settings"
+timers.pop()(); assert len(offers) == 1 and offers[0][0] == ("Your last session broke off: not everything is open again", "Vesktop"), offers
+assert "savestate reopen" in d.layout_text() and len(sigs) == 2
+started = []; _sd = d.spawn_detached; d.spawn_detached = lambda argv, env, on_exit=None: started.append(argv); d.ask_report = lambda: None
+d.on_notification(7, "reopen"); assert not started, "another notification"
+d.on_notification(41, "reopen"); assert len(started) == 1 and not sigs and not d.offer["id"]
+assert started[0][:6] == ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--slice=app.slice"] and started[0][-3:] == ["gio", "launch", f"{data}/applications/vesktop.desktop"]
+assert d.app_id(started[0][6].removeprefix("--unit=")) == "vesktop", started
+pidmap[910] = "app-vesktop-1a.scope"; mk("app-vesktop-1a.scope")
+assert d.place(910, "vesktop", "Discord", "{ves}", False) == "id2", "and it goes back where it was"
+assert d.missing_apps() == {} and list(d.SaveState().Reopen()) == [], "nothing left to open"
+d.spawn_detached = _sd; d.ask_report = _ask; _real_open(plasma_rc, "w").write(saved_rc)
+print("sleep and broken-off sessions OK")
+
+# --- 1.6: logging in -------------------------------------------------------------------------
+# apps the login opens get a while to open all their windows before they freeze
+for n in list(d.frozen): d.unfreeze(n)
+d.apps.clear(); d.pending.clear(); delay_timers.clear(); d.recheck.update(id=0, due=0.0); d.FREEZE_DELAY = 2.0
+d.restore.update(settle=clock[0] + 60); upd6([win(800, False, "huge")]); clock[0] += 5; d.reapply()
+assert fz("app-huge-1.scope") == "0" and "opened at login, freezes in 15 s" in d.explain(), d.explain()
+clock[0] += 15.1; d.reapply(); assert fz("app-huge-1.scope") == "1"
+d.restore.update(settle=0.0); upd6([win(801, False, "mid")]); clock[0] += 2.1; d.reapply(); assert fz("app-mid-2.scope") == "1", "later: the usual 2 s"
+d.FREEZE_DELAY = 0
+# a slow app's first window still goes back after the usual time; what you open yourself doesn't move
+early = _sp.Popen(["sleep", "60"]); relogin(3, session(end=5)); d.restore["login"] = d.started_at(early.pid) - 5
+pidmap[early.pid] = "app-mail-1.scope"; clock[0] += d.RESTORE_WINDOW + 30
+assert d.place(early.pid, "mail", "mail", "{m}", False) == "id2"
+d.last_windows = [d.normalize([win(early.pid, True, "huge", wid="{x}")])[1][0]]
+assert d.place(early.pid, "huge", "huge", "{y}", False) == "", "a second window: you opened that"
+d.restore["login"] -= 1000; d.last_windows = []; assert d.place(early.pid, "vesktop", "x", "{z}", False) == "", "started later"
+clock[0] += d.RESTORE_LATE; assert d.place(early.pid, "vesktop", "x", "{z}", False) == "done"
+early.kill(); early.wait()
+# windows go back to every desktop they were on (with a KWin script that can do that)
+several = {"desktops": ["id2", "id4"], "all": False}; d.report["script_level"] = 5
+assert d.target_for(several) == "id2,id4" and d.desktop_name("id2,id4") == "Desktop 2, Desktop 4"
+d.report["script_level"] = 4; assert d.target_for(several) == "id2"; d.report["script_level"] = 5
+# a Floorp copy's window you had moved, or put on every desktop, goes back there; others to their own
+moved_ = session(end=5); moved_["windows"] = [dict(moved_["windows"][2], desktops=["id3"], title="A — Floorp"),
+                                             dict(moved_["windows"][2], all=True, title="B — Floorp"), dict(moved_["windows"][2], desktops=["gone"], title="C — Floorp")]
+relogin(3, moved_); pidmap[911] = "app-floorp-desktop-2-77.scope"
+assert d.place(911, "floorp", "Floorp", "{1}", False) == "id2" and d.place(911, "floorp", "A — Floorp", "{1}", True) == "id3"
+assert d.place(911, "floorp", "B — Floorp", "{2}", False) == "all" and d.place(911, "floorp", "C — Floorp", "{3}", False) == "id2"
+assert d.place(911, "floorp", "New", "{4}", False) == "done"
+# Meta+K outlives a restart of the service
+upd6([win(801, False, "mid")]); d.keep_running("app-mid-2.scope", True); d.kept.clear(); d.load_kept(); assert d.kept == {"app-mid-2.scope"}
+d.keep_running("app-mid-2.scope", False); d.kept.clear(); d.load_kept(); assert not d.kept
+upd6([]); d.log = _log
+assert not [l for l in logs if "[error]" in l], [l for l in logs if "[error]" in l]
+print("logging in OK")
 
 # --- turned off ('savestate off'): it doesn't start, and says why ---
 os.makedirs(d.CONF_DIR, exist_ok=True)

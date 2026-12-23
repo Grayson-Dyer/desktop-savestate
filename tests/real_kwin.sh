@@ -61,7 +61,7 @@ kwriteconfig6 --file kwinrc --group Script-desktop-savestate --key PrivateDeskto
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss "$PWD/kwin/contents/code/main.js" desktop-savestate >/dev/null
 kwin call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
 ok_within 10 'grep -q "^\[\"Update\"" "$T/calls"' "the script loads and reports to the service"
-ok_within 5 'report 0 "u.get(\"script\") == 4 and u.get(\"current\") == \"Desktop 1\""' "its reports say what script it is and where you are"
+ok_within 5 'report 0 "u.get(\"script\") == 5 and u.get(\"current\") == \"Desktop 1\""' "its reports say what script it is and where you are"
 
 # A window opens while the service is putting windows back: it belongs on Desktop 2
 echo "$D2" > "$T/place"

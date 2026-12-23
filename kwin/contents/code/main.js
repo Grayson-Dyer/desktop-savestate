@@ -4,16 +4,35 @@
 // An app is only frozen when NONE of its windows (including popups, overlays
 // and other helper windows) is showing on the desktop you're on.
 // After you log in, the service also says which desktop each reopened window
-// was on, and this script puts it back there.
+// was on, and this script puts it back there; and which apps you want on every
+// desktop (or on some), and this script opens them there.
 // It also keeps private desktops' windows out of screenshots and screen recordings
 // (see "Private desktops" below); that part doesn't need the service.
+//
+// All of this runs inside the compositor, so it reads as little as it can: what never
+// changes about a window once, the rest when KWin says it changed.
 
 // What the service can expect from this script: 2 = window ids (1.1), 3 = reports
-// windows going fullscreen (1.3), 4 = private desktops (1.5)
-const SCRIPT_LEVEL = 4;
+// windows going fullscreen (1.3), 4 = private desktops (1.5), 5 = several desktops at once,
+// apps on every desktop, screens with their own desktop, minimized windows (1.6)
+const SCRIPT_LEVEL = 5;
 const SVC = "local.savestate";
 const OBJ = "/local/savestate";
 const IFACE = "local.savestate";
+
+const known = new Map();     // window id -> what we know about that window (see track())
+let perScreen = false;       // each screen shows its own desktop (a KWin setting, off by default)
+
+// What the service last told us (see onReply()): apps that open on every desktop or on some,
+// whether minimized windows matter, and which version of all that it was
+let pins = [];               // [[word, "all" or [desktop ids]], ...]
+let minimizedCounts = false;
+let promptsEverywhere = true;
+let heard = 0;
+
+// The windows you used last, newest first: [process id, when]. If you copied something,
+// this tells the service which app has it (see "clipboard" in the service)
+const used = [];
 
 // Private desktops (see "Private desktops" below)
 let privateIds = {};         // desktop id -> true
@@ -37,52 +56,141 @@ function kind(w) {
     return "other";
 }
 
-function isMain(w) {   // windows whose opening/closing should trigger a re-check
-    return !!w && w.pid > 0 && (w.normalWindow || w.dialog);
-}
-
 function winId(w) {
     return String(w.internalId);
 }
 
-// Everything is read from KWin once per window: this runs inside the compositor, and
-// each read of a window's desktop list makes KWin build a new list.
+// ---- What we know about every window ---------------------------------------------
+
+function readDesktops(r) {
+    r.pinned = !!r.w.onAllDesktops;       // pinned to all desktops = keep running
+    r.desks = [];
+    const ds = r.pinned ? [] : r.w.desktops || [];
+    for (let i = 0; i < ds.length; i++) if (ds[i]) r.desks.push(String(ds[i].id));
+    r.row = null;
+}
+
+// Start keeping track of a window; null for KWin's own (they have no process id).
+// "main" ones, app windows and dialogs, make a report when they open, close or change.
+function track(w) {
+    if (!w || !(w.pid > 0)) return null;
+    const id = winId(w);
+    const before = known.get(id);
+    if (before) return before;
+    const r = { w: w, id: id, pid: w.pid, main: !!(w.normalWindow || w.dialog), kind: null,
+                cls: "", app: "", desks: [], pinned: false, full: false, min: false,
+                desktopPart: false, title: null, watched: false,
+                row: null };           // its line in the report, until something in it changes
+    known.set(id, r);
+    if (!r.main) return r;
+    readDesktops(r);
+    w.desktopsChanged.connect(function () {
+        readDesktops(r);
+        updatePrivacy(w);
+        requestSync();
+    });
+    // A window going fullscreen (usually a game) is the service's cue to make room in RAM
+    if (w.fullScreenChanged) w.fullScreenChanged.connect(function () {
+        r.full = !!w.fullScreen;
+        r.row = null;
+        requestSync();
+    });
+    if (w.minimizedChanged) w.minimizedChanged.connect(function () {
+        r.min = !!w.minimized;
+        r.row = null;
+        if (minimizedCounts) requestSync();
+    });
+    if (w.windowClassChanged) w.windowClassChanged.connect(function () { r.kind = null; });
+    if (w.outputChanged) w.outputChanged.connect(function () { if (perScreen) requestSync(); });
+    // Not answering, though you asked it something (to close, say): if that's because it's
+    // frozen, the service lets it run for a few seconds
+    if (w.unresponsiveChanged) w.unresponsiveChanged.connect(function () {
+        if (w.unresponsive) callDBus(SVC, OBJ, IFACE, "NotResponding", r.pid);
+    });
+    return r;
+}
+
+// What doesn't change while a window is open, read when it's first needed (menus and
+// tooltips come and go between two reports)
+function describe(r) {
+    r.kind = kind(r.w);
+    r.cls = String(r.w.resourceClass || "");
+    r.app = String(r.w.desktopFileName || "");
+    r.full = !!r.w.fullScreen;
+    r.min = !!r.w.minimized;
+    r.row = null;
+    // Panels, wallpaper and the like: never frozen, so nothing the service needs to hear
+    r.desktopPart = /(^|\.)plasmashell$/.test(r.cls);
+}
+
+// The desktop showing on this window's screen (one for all screens, unless KWin is set to
+// let each screen have its own)
+function currentFor(w) {
+    if (perScreen && w.output) {
+        const own = workspace.currentDesktopForScreen(w.output);
+        if (own) return own;
+    }
+    return workspace.currentDesktop;
+}
+
+function checkScreens() {
+    perScreen = typeof options !== "undefined" && !!options && !!options.perOutputVirtualDesktops
+                && typeof workspace.currentDesktopForScreen === "function"
+                && !!workspace.screens && workspace.screens.length > 1;
+}
+
+function currentNames() {
+    if (!perScreen) return workspace.currentDesktop ? workspace.currentDesktop.name : "";
+    const names = [];
+    for (let i = 0; i < workspace.screens.length; i++) {
+        const d = workspace.currentDesktopForScreen(workspace.screens[i]);
+        if (d && names.indexOf(d.name) < 0) names.push(d.name);
+    }
+    return names.join(" and ");
+}
+
+// ---- The report -------------------------------------------------------------------
+
+let namesWere = "";          // the desktops' names in the last report
+
 function sync() {
-    const cur = workspace.currentDesktop;
-    const curId = cur ? cur.id : null;
-    const wins = workspace.windowList();
-    const out = [];
-    for (let i = 0; i < wins.length; i++) {
-        const w = wins[i];
-        if (!w) continue;
-        const pid = w.pid;
-        if (!(pid > 0) || w.deleted) continue;
-        const pinned = !!w.onAllDesktops;     // pinned to all desktops = keep running
-        const ds = w.desktops || [];
-        let here = pinned;
-        const names = [], ids = [];
-        for (let j = 0; j < ds.length; j++) {
-            const d = ds[j];
-            if (!d) continue;
-            const id = d.id;
-            if (curId !== null && id === curId) here = true;
-            names.push(d.name);
-            ids.push(String(id));
-        }
-        out.push([pid, here, pinned ? "All desktops" : names.join(", "),
-                  String(w.resourceClass || ""), String(w.caption || ""),
-                  kind(w), !!w.fullScreen, ids, winId(w)]);
-    }
-    const desks = [];
+    const desks = [], names = {}, priv = [];
     const all = workspace.desktops || [];
-    for (let i = 0; i < all.length; i++) desks.push([String(all[i].id), String(all[i].name)]);
-    const priv = [];
     for (let i = 0; i < all.length; i++) {
-        if (privateIds[all[i].id]) priv.push([String(all[i].id), String(all[i].name)]);
+        const id = String(all[i].id), name = String(all[i].name);
+        names[id] = name;
+        desks.push([id, name]);
+        if (privateIds[id]) priv.push([id, name]);
     }
-    const payload = { script: SCRIPT_LEVEL, current: cur ? cur.name : "", desktops: desks, windows: out,
-                      "private": { desktops: priv, shown: privateShown } };
-    callDBus(SVC, OBJ, IFACE, "Update", JSON.stringify(payload));
+    const renamed = namesWere !== (namesWere = JSON.stringify(desks));
+    const cur = workspace.currentDesktop;
+    const curId = cur ? String(cur.id) : null;
+    const out = [];
+    known.forEach(function (r) {
+        const w = r.w;
+        if (r.kind === null) describe(r);
+        if (r.desktopPart) return;
+        if (!r.main) {                 // (menus, popups: few, and gone soon)
+            readDesktops(r);
+            r.full = !!w.fullScreen;
+        }
+        if (r.row === null || renamed)
+            r.row = [r.pid, false, r.pinned ? "All desktops" : r.desks.map(function (id) { return names[id] || ""; }).join(", "),
+                     r.cls, "", r.kind, r.full, r.desks, r.id, r.min, r.app];
+        let here = r.pinned;
+        if (!here) {
+            const c = perScreen ? currentFor(w) : null;
+            here = r.desks.indexOf(c ? String(c.id) : curId) >= 0;
+        }
+        r.row[1] = here;
+        r.row[4] = String(w.captionNormal || w.caption || "");
+        out.push(r.row);
+    });
+    const now = Date.now();
+    const payload = { script: SCRIPT_LEVEL, current: currentNames(), desktops: desks, windows: out,
+                      "private": { desktops: priv, shown: privateShown }, heard: heard,
+                      used: used.map(function (u) { return [u[0], now - u[1]]; }) };
+    callDBus(SVC, OBJ, IFACE, "Update", JSON.stringify(payload), onReply);
 }
 
 // One report per burst of changes: when many windows open or close together (logging
@@ -107,6 +215,93 @@ function requestSync() {
     }
 }
 
+// The service's answer to a report: nothing, or news for us (your rules changed, or this
+// script was just loaded)
+function onReply(text) {
+    if (!text || typeof text !== "string") return;
+    let news = null;
+    try {
+        news = JSON.parse(text);
+    } catch (e) {
+        return;
+    }
+    if (typeof news.heard === "number") {
+        const old = pins;
+        heard = news.heard;
+        pins = news.pins || [];
+        promptsEverywhere = news.prompts !== false;
+        const counted = minimizedCounts;
+        minimizedCounts = !!news.minimized;
+        known.forEach(function (r) { applyPin(r, old); });
+        if (minimizedCounts && !counted) requestSync();
+    }
+}
+
+// ---- Apps on every desktop, or on some ---------------------------------------------
+// Rules in rules.txt ("all-desktops", "desktops=1,3"), which Meta+Shift+K and the panel
+// widget write too. A window opens where its app's rule says; you can move it elsewhere
+// for now, and it's back when it opens next.
+
+function pinOf(r, list) {
+    let where = null;
+    const names = (r.cls + " " + r.app).toLowerCase();
+    for (let i = 0; i < list.length; i++) if (names.indexOf(list[i][0]) >= 0) where = list[i][1];
+    return where;
+}
+
+function putOn(w, ids) {               // true if at least one of those desktops exists
+    const ds = [];
+    for (let i = 0; i < ids.length; i++) {
+        const d = desktopById(ids[i]);
+        if (d) ds.push(d);
+    }
+    if (ds.length) w.desktops = ds;
+    return ds.length > 0;
+}
+
+function pinnable(r) {
+    return !!r && r.main && r.w.normalWindow && !r.w.transient;
+}
+
+// A window opened, or the rules changed (old: what they said before)
+function applyPin(r, old) {
+    if (!pinnable(r) || (!pins.length && !(old && old.length))) return false;
+    if (r.kind === null) describe(r);
+    const where = pinOf(r, pins);
+    const before = old ? pinOf(r, old) : null;
+    if (before !== null && String(before) === String(where)) return where !== null;   // (nothing new for it)
+    if (where === "all") {
+        if (!r.w.onAllDesktops) r.w.onAllDesktops = true;
+    } else if (where) {
+        return putOn(r.w, where);
+    } else if (before === "all" && r.w.onAllDesktops) {
+        r.w.onAllDesktops = false;     // (its rule is gone: only on this desktop now)
+    }
+    return where !== null;
+}
+
+// Password prompts (admin rights, KDE's wallet, SSH and GPG keys) show on every desktop:
+// what waits for one looks stuck, and it could wait on a desktop you've left
+const PROMPTS = ["polkit", "ksecretd", "kwalletd", "askpass", "pinentry", "gcr-prompter", "gcr.prompter", "kdesu"];
+
+function showPrompt(r) {
+    if (!promptsEverywhere || !r.main || r.w.onAllDesktops) return;
+    if (r.kind === null) describe(r);
+    const names = (r.cls + " " + r.app).toLowerCase();
+    // (a modal dialog takes its app's window along wherever it goes: leave those)
+    if (r.w.modal && r.w.transient) return;
+    for (let i = 0; i < PROMPTS.length; i++) {
+        if (names.indexOf(PROMPTS[i]) >= 0) {
+            r.w.onAllDesktops = true;
+            return;
+        }
+    }
+}
+
+function osd(icon, text) {
+    callDBus("org.kde.plasmashell", "/org/kde/osdService", "org.kde.osdService", "showText", icon, text);
+}
+
 // ---- Putting reopened windows back on their desktop after login ----------------
 
 const asked = {};       // window id -> how many times we asked where it belongs
@@ -118,46 +313,41 @@ function desktopById(id) {
     return null;
 }
 
-function applyPlacement(w, answer) {
+function doneRestoring() {
+    restoring = false;
+    known.forEach(function (r) {       // no more need to hear about titles
+        if (r.title && r.w.captionChanged.disconnect) r.w.captionChanged.disconnect(r.title);
+        r.title = null;
+    });
+}
+
+function applyPlacement(r, answer) {
     if (answer === "done") {        // nothing left to put back after login
-        restoring = false;
+        doneRestoring();
         return;
     }
     if (answer === "wait") {        // its title doesn't say which window it is yet:
-        const id = winId(w);        // that ask doesn't count, ask again on the next title
-        asked[id] = Math.max(0, (asked[id] || 1) - 1);
-        return;
+        asked[r.id] = Math.max(0, (asked[r.id] || 1) - 1);  // that ask doesn't count, ask
+        return;                                             // again on the next title
     }
     if (!answer || typeof answer !== "string") return;   // "" = leave it where it is
+    if (pinOf(r, pins) !== null) return;                 // (your rules came in meanwhile: they win)
     try {
-        if (answer === "all") {
-            w.onAllDesktops = true;
-            return;
-        }
-        const d = desktopById(answer);
-        if (d) w.desktops = [d];
+        if (answer === "all") r.w.onAllDesktops = true;
+        else putOn(r.w, answer.split(","));              // (it may have been on several)
     } catch (e) {
         // window already gone
     }
 }
 
-function askPlace(w, refine) {
-    if (!restoring || !w || !w.normalWindow || !(w.pid > 0)) return;
-    const id = winId(w);
-    const n = asked[id] || 0;
+function askPlace(r, refine) {
+    if (!restoring || !known.has(r.id)) return;
+    const n = asked[r.id] || 0;
     if (n >= 3) return;          // first sighting + up to two title updates
-    asked[id] = n + 1;
-    callDBus(SVC, OBJ, IFACE, "Place", w.pid, String(w.resourceClass || ""),
-             String(w.caption || ""), id, !!refine,
-             function (answer) { applyPlacement(w, answer); });
-}
-
-function watch(w) {
-    if (!w || !w.desktopsChanged) return;
-    w.desktopsChanged.connect(requestSync);
-    // A window going fullscreen (usually a game) is the service's cue to make room in RAM
-    if (w.fullScreenChanged) w.fullScreenChanged.connect(requestSync);
-    watchPrivacy(w);
+    asked[r.id] = n + 1;
+    callDBus(SVC, OBJ, IFACE, "Place", r.pid, String(r.w.resourceClass || ""),
+             String(r.w.captionNormal || r.w.caption || ""), r.id, !!refine,
+             function (answer) { applyPlacement(r, answer); });
 }
 
 // ---- Private desktops ------------------------------------------------------------
@@ -189,7 +379,7 @@ function managedForPrivacy(w) {   // top-level app windows (KWin passes it on to
 
 function onPrivateDesktop(w) {
     if (w.onAllDesktops) {
-        const cur = workspace.currentDesktop;
+        const cur = currentFor(w);
         return !!cur && !!privateIds[cur.id];
     }
     const ds = w.desktops || [];
@@ -207,6 +397,7 @@ function setCapture(w, hide) {
 }
 
 function updatePrivacy(w, adopt) {
+    if (!anyPrivate && !hiddenAnything()) return;
     if (!managedForPrivacy(w)) return;
     const id = winId(w);
     if (!anyPrivate && !hiddenByUs[id] && !shownByYou[id]) return;
@@ -225,6 +416,12 @@ function updatePrivacy(w, adopt) {
     }
 }
 
+function hiddenAnything() {
+    for (const _id in hiddenByUs) return true;
+    for (const _id in shownByYou) return true;
+    return false;
+}
+
 function captureChanged(w) {       // you (or a window rule) changed it
     if (changingCapture) return;
     const id = winId(w);
@@ -236,21 +433,25 @@ function captureChanged(w) {       // you (or a window rule) changed it
     }
 }
 
-function watchPrivacy(w) {
-    if (!managedForPrivacy(w)) return;
-    w.desktopsChanged.connect(function () { updatePrivacy(w); });
+// From when there's a private desktop on: notice you showing or hiding a window yourself
+function watchPrivacy(r) {
+    const w = r.w;
+    if (r.watched || !managedForPrivacy(w)) return;
+    r.watched = true;
+    if (!r.main) w.desktopsChanged.connect(function () { updatePrivacy(w); });    // (a palette, say)
     if (w.excludeFromCaptureChanged) w.excludeFromCaptureChanged.connect(function () { captureChanged(w); });
 }
 
 function updateAllPrivacy(adopt) {
-    const wins = workspace.windowList();
-    for (let i = 0; i < wins.length; i++) updatePrivacy(wins[i], adopt);
+    known.forEach(function (r) {
+        if (anyPrivate) watchPrivacy(r);
+        updatePrivacy(r.w, adopt);
+    });
 }
 
 function updatePinnedPrivacy() {   // you went to another desktop: private or not?
     if (!anyPrivate) return;       // (no desktop private: nothing of this script's is hidden)
-    const wins = workspace.windowList();
-    for (let i = 0; i < wins.length; i++) if (wins[i] && wins[i].onAllDesktops) updatePrivacy(wins[i]);
+    known.forEach(function (r) { if (r.w.onAllDesktops) updatePrivacy(r.w); });
 }
 
 function loadPrivate() {
@@ -267,21 +468,38 @@ function showPrivate(show) {
         updateAllPrivacy(false);
         requestSync();                 // (the service's panel widget shows it)
     }
-    const text = !anyPrivate ? "No private desktops yet: make one with savestate private on"
+    osd(show && anyPrivate ? "view-visible" : "view-private",
+        !anyPrivate ? "No private desktops yet: make one with savestate private on"
         : show ? "Private desktops show in screenshots and recordings"
-        : "Private desktops are hidden from screenshots and recordings";
-    callDBus("org.kde.plasmashell", "/org/kde/osdService", "org.kde.osdService", "showText",
-             show && anyPrivate ? "view-visible" : "view-private", text);
+        : "Private desktops are hidden from screenshots and recordings");
 }
 
+// ---- Keys (change them in System Settings > Shortcuts > KWin) ------------------------
+
 // Meta+K: keep the app you're looking at running when you leave its desktop
-// (press again to let it freeze). Change the key in System Settings > Shortcuts > KWin.
+// (press again to let it freeze)
 registerShortcut("DesktopSaveStateKeep", "Desktop Save States: keep this app running (toggle)",
                  "Meta+K", function () {
     const w = workspace.activeWindow;
     if (w && w.pid > 0) {
         callDBus(SVC, OBJ, IFACE, "ToggleKeep", w.pid, String(w.resourceClass || ""));
     }
+});
+
+// Meta+Shift+K: the app you're looking at on every desktop, now and whenever it opens
+// (press again: only on this one). The service writes it down as a rule.
+registerShortcut("DesktopSaveStateEverywhere", "Desktop Save States: this app on every desktop (toggle)",
+                 "Meta+Shift+K", function () {
+    let w = workspace.activeWindow;
+    while (w && w.transient && w.transientFor) w = w.transientFor;      // (a dialog of the app's)
+    const r = track(w);
+    if (!pinnable(r)) return;
+    if (r.kind === null) describe(r);
+    const on = !w.onAllDesktops;
+    known.forEach(function (o) {
+        if (o.pid === r.pid && pinnable(o)) o.w.onAllDesktops = on;
+    });
+    callDBus(SVC, OBJ, IFACE, "KeepEverywhere", r.pid, r.cls || r.app, on);
 });
 
 // Meta+Shift+P: let screenshots and recordings see private desktops for now, or hide
@@ -296,36 +514,74 @@ registerShortcut("DesktopSaveStatePrivateHide",
                  "Desktop Save States: hide private desktops from screenshots and recordings",
                  "", function () { showPrivate(false); });
 
+// (the service's way to ask for a report: it was restarted, your rules changed, or it's
+// about to reopen apps, whose windows then go back to their desktops)
+registerShortcut("DesktopSaveStateReport", "Desktop Save States: report windows to the service again",
+                 "", function () {
+    restoring = true;
+    sync();
+});
+
+// ---- Start ------------------------------------------------------------------------
+
+checkScreens();
 loadPrivate();
 if (typeof options !== "undefined" && options && options.configChanged) {
     options.configChanged.connect(function () {
+        const each = perScreen;
+        checkScreens();
         if (loadPrivate()) {
             updateAllPrivacy(false);
+            requestSync();
+        } else if (each !== perScreen) {
             requestSync();
         }
     });
 }
+if (workspace.screensChanged) workspace.screensChanged.connect(function () {
+    const each = perScreen;
+    checkScreens();
+    if (each || perScreen) requestSync();
+});
+if (workspace.desktopsChanged) workspace.desktopsChanged.connect(requestSync);   // (added, removed, moved)
+function noteUsed(w) {
+    if (!w || !(w.pid > 0) || (used.length && used[0][0] === w.pid)) return;
+    used.unshift([w.pid, Date.now()]);
+    if (used.length > 10) used.pop();
+}
+if (workspace.windowActivated) workspace.windowActivated.connect(noteUsed);
+noteUsed(workspace.activeWindow);
 
-workspace.windowList().forEach(watch);
+workspace.windowList().forEach(track);
 updateAllPrivacy(true);
 workspace.windowAdded.connect(function (w) {
-    watch(w);
-    updatePrivacy(w);
-    // (a window that opens on all desktops, from a KWin window rule or because the app
-    // asked for it, stays there: the service isn't asked where it goes)
-    if (restoring && w && w.normalWindow && !w.onAllDesktops) {
-        askPlace(w, false);
-        // Apps often set their real title a moment after opening; that helps
-        // tell several windows of the same app apart.
-        if (w.captionChanged) w.captionChanged.connect(function () { askPlace(w, true); });
+    const r = track(w);
+    if (r && r.main) {
+        showPrompt(r);
+        // (a window that opens on all desktops, from a rule here or in KWin or because the
+        // app asked for it, stays there: the service isn't asked where it goes)
+        if (!applyPin(r, null) && restoring && w.normalWindow && !w.onAllDesktops) {
+            // Apps often set their real title a moment after opening; that helps
+            // tell several windows of the same app apart.
+            if (w.captionChanged) {
+                r.title = function () { askPlace(r, true); };
+                w.captionChanged.connect(r.title);
+            }
+            askPlace(r, false);
+        }
+        requestSync();
     }
-    if (isMain(w)) requestSync();
+    if (r && anyPrivate) {
+        watchPrivacy(r);
+        updatePrivacy(w);
+    }
 });
 workspace.windowRemoved.connect(function (w) {
     let main = true;
     try {
-        main = isMain(w);
-        const id = winId(w);
+        const id = winId(w), r = known.get(id);
+        main = !!r && r.main;
+        known.delete(id);
         delete asked[id];
         delete hiddenByUs[id];
         delete shownByYou[id];

@@ -722,9 +722,11 @@ APPID_RE = re.compile(      # the same as the service's
 
 
 def short_app(scope):
-    """app-org.mozilla.firefox-1234.scope -> org.mozilla.firefox (as 'savestate' names apps)"""
+    """app-org.mozilla.firefox-1234.scope -> org.mozilla.firefox (as 'savestate' names apps;
+    systemd writes a dash in the name as \\x2d)"""
     m = APPID_RE.match(scope)
-    return m.group(1) if m else scope
+    return re.sub(r"(?:\\x[0-9a-f]{2})+", lambda x: bytes.fromhex(x.group().replace("\\x", "")).decode(
+        "utf-8", "replace"), m.group(1) if m else scope)
 
 
 def label_of(kind):
@@ -758,9 +760,10 @@ def verdict(episodes, linked, base, info, constant, paused, frozen_audio=(), off
         lines.append(f"Audio of {', '.join(frozen_audio)} kept skipping while Desktop Save States had "
                      f"{'it' if len(frozen_audio) == 1 else 'them'} frozen. A frozen app that keeps its "
                      "audio open can hold up other audio on the same device, which sounds like robotic "
-                     "or cut-off voices: Desktop Save States is involved. Until that's fixed, keep "
-                     f"{'that app' if len(frozen_audio) == 1 else 'those apps'} running while you play "
-                     "(Meta+K, or 'savestate exclude').")
+                     "or cut-off voices: Desktop Save States is involved. It takes such apps off the "
+                     "sound card before it freezes them, which didn't work here: please report this "
+                     f"(with this file), and keep {'that app' if len(frozen_audio) == 1 else 'those apps'} "
+                     "running meanwhile (Meta+K, or 'savestate exclude').")
     n = len(episodes)
     kinds = {}
     for ep in episodes:

@@ -55,12 +55,56 @@ ok '[ $rc = 1 ]' "add: swap-after needs a time"
 out=$(ss rule frob code swap-first); rc=$?
 ok '[ $rc = 1 ] && [ "$(cat "$R")" = "$before" ]' "unknown action: refused"
 ok '[ -z "$(find "$T/home" -name "rules.txt.*")" ]' "no temporary files left behind"
+# 3b. apps on several desktops, and minimized ones
+ss rule add claude all-desktops; ss rule add claude freeze-minimized
+ok 'rules | grep -qx "claude all-desktops freeze-minimized"' "all-desktops and freeze-minimized: side by side"
+ss rule add claude desktops=1,3
+ok 'rules | grep -qx "claude freeze-minimized desktops=1,3"' "desktops= takes the place of all-desktops"
+ss rule add claude desktops=Work,2; ss rule remove claude freeze-minimized
+ok 'rules | grep -qx "claude desktops=work,2"' "  names too"
+ss rule remove claude all-desktops
+ok '! rules | grep -q "^claude"' "  and either word takes it away"
+out=$(ss rule add claude desktops); rc=$?
+ok '[ $rc = 1 ] && [[ "$out" == *"all-desktops, desktops=1,3, freeze-minimized"* ]]' "add: desktops needs some; the usage names them all"
+ss rule add claude 'desktops=1 # x'; ok '! rules | grep -q "^claude"' "  (nothing slips into the file that way)"
+: > "$T/calls"; ss rule add code keep-in-ram
+ok 'grep -q "local.savestate RulesChanged" "$T/calls"' "the service is told, so it takes effect at once"
+: > "$T/calls"; SAVESTATE_FROM_SERVICE=1 ss rule remove code keep-in-ram
+ok '[ ! -s "$T/calls" ]' "  (not when it was the service that asked)"
+mkdir -p "$T/dotfiles"; mv "$R" "$T/dotfiles/rules.txt"; ln -s "$T/dotfiles/rules.txt" "$R"; chmod 640 "$T/dotfiles/rules.txt"
+ss rule add linked swap-first
+ok '[ -L "$R" ] && grep -qx "linked swap-first" "$T/dotfiles/rules.txt" && [ "$(stat -c %a "$T/dotfiles/rules.txt")" = 640 ]' \
+   "a rules.txt that's a link stays one, with its permissions"
+ss rule remove linked swap-first
+printf '#!/bin/sh\necho "$@" > "%s/edited"\n' "$T" > "$T/bin/my editor"; chmod +x "$T/bin/my editor"
+printf '#!/bin/sh\necho "$@" > "%s/edited"\n' "$T" > "$T/bin/myedit"; chmod +x "$T/bin/myedit"
+EDITOR="myedit --wait -n" ss rules > /dev/null
+ok '[ "$(cat "$T/edited")" = "--wait -n $R" ]' "an \$EDITOR with arguments works"
+EDITOR="'my editor' -x" ss exclude > /dev/null
+ok '[ "$(cat "$T/edited")" = "-x $T/home/.config/desktop-savestate/never-freeze.txt" ]' "  and one with a space in its name"
 # 4. status says when frozen apps move to swap (and nothing when the service isn't running)
 out=$(ss status)
 ok '[[ "$out" == *"Frozen apps move to swap when free RAM drops below 8.0 GiB (25%, 50% while a fullscreen window is on screen); 14.2 GiB free now"* ]]' \
    "status: when frozen apps move to swap"
 touch "$T/down"; out=$(ss status)
 ok '[[ "$out" != *"move to swap"* && "$out" == *"FROZEN APP"* ]]' "status: service not running, the rest still shows"
+for a in 'app-visual\x2dstudio\x2dcode@1.service' app-awake-1.scope; do
+  mkdir -p "$T/slice/$a"; echo $((300 << 20)) > "$T/slice/$a/memory.current"; echo 0 > "$T/slice/$a/memory.swap.current"
+done
+printf 'populated 1\nfrozen 1\n' > "$T/slice/app-visual\x2dstudio\x2dcode@1.service/cgroup.events"; echo 1 > "$T/slice/app-visual\x2dstudio\x2dcode@1.service/cgroup.freeze"
+printf 'populated 1\nfrozen 0\n' > "$T/slice/app-awake-1.scope/cgroup.events"; echo 0 > "$T/slice/app-awake-1.scope/cgroup.freeze"
+out=$(ss status)
+ok '[[ "$out" == *"app-visual-studio-code@1.service "*"300 MiB"* && "$out" != *awake* ]]' "status: a frozen app, its name as you'd write it"
+# 4a. thaw-all: only what's frozen is written to; sound that was taken off the sound card
+# goes back (here a stand-in notes it), with the service dead or alive
+mkdir -p "$T/lib" "$T/run/desktop-savestate-sound"; : > "$T/run/desktop-savestate-sound/app-game-1.scope"
+printf '#!/bin/sh\necho "$@" > "%s/sound"\n' "$T" > "$T/lib/savestate-sound"; chmod +x "$T/lib/savestate-sound"
+touch -d '2020-01-01' "$T/slice/app-awake-1.scope/cgroup.freeze"
+XDG_RUNTIME_DIR="$T/run" SAVESTATE_LIBDIR="$T/lib" ss thaw-all > /dev/null
+ok '[ "$(cat "$T/slice/app-visual\x2dstudio\x2dcode@1.service/cgroup.freeze")" = 0 ]' "thaw-all: without the service, everything's unfrozen"
+ok '[ "$(date -r "$T/slice/app-awake-1.scope/cgroup.freeze" +%Y)" = 2020 ]' "  and what wasn't frozen isn't touched"
+ok '[ "$(cat "$T/sound")" = "back $T/run/desktop-savestate-sound/app-game-1.scope" ]' "  sound goes back to the sound card"
+rm -rf "$T/slice"/app-visual* "$T/slice/app-awake-1.scope"
 # 4b. pause and resume: the service is told, so it (and the panel widget) acts at once
 rm -f "$T/down"; : > "$T/calls"; P="$T/home/.config/desktop-savestate/paused"
 out=$(ss pause)
@@ -76,7 +120,7 @@ ok '[[ "$out" == *"once the service runs"* ]]' "resume with the service down: sa
 rm -f "$T/down"; mkdir -p "$T/slice/app-test-1.scope"; printf 'populated 1\nfrozen 0\n' > "$T/slice/app-test-1.scope/cgroup.events"
 out=$(SAVESTATE_LIBDIR="$PWD/lib" SAVESTATE_TRACE_MAX=3 SAVESTATE_TRACE_DIR="$T/home" ss trace < /dev/null); rc=$?
 report=$(find "$T/home" -maxdepth 1 -name "savestate-trace-*.txt" | head -1)
-ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.5\.3" "$report"' \
+ok '[ $rc = 0 ] && [ -n "$report" ] && grep -q "^WHAT HAPPENED" "$report" && grep -q "desktop-savestate 1\.6\.0" "$report"' \
    "trace: records, stops after its time, writes the report"
 ok '[[ "$out" == *"Full report: $report"* && "$out" == *"WHAT IT POINTS TO"* ]]' "trace: shows the summary and where the report is"
 
@@ -231,6 +275,27 @@ rm -f "$P/no-kwin"; mkdir -p "$T/home/.config/desktop-savestate"; touch "$T/home
 out=$(sp on)
 ok '[[ "$out" == *"turned off, so private desktops aren'"'"'t kept private"* ]]' "while turned off: saved, and says it doesn't work until on"
 rm -f "$T/home/.config/desktop-savestate/off"
+
+# 8. doctor's hibernation line: does this computer wake up from it? (logind, the kernel's log
+# and the NVIDIA and boot image settings, faked)
+H="$T/hib"; mkdir -p "$H/bin" "$H/root/proc/driver/nvidia" "$H/root/etc/mkinitcpio.conf.d"; : > "$H/kernel"; echo yes > "$H/can"
+printf '#!/bin/sh\ncase "$*" in *CanHibernate*) echo "s \\"$(cat %s/can)\\"" ;; *) exit 1 ;; esac\n' "$H" > "$H/bin/busctl"
+printf '#!/bin/sh\ncase "$*" in *-k*) cat %s/kernel ;; esac\n' "$H" > "$H/bin/journalctl"; chmod +x "$H"/bin/*
+cp "$F/bin/systemctl" "$F/bin/kreadconfig6" "$H/bin/"
+hib() { env HOME="$T/home" PATH="$H/bin:$PATH" FAKE="$F" SAVESTATE_ROOT="$H/root" SAVESTATE_LIBDIR="$PWD/lib" SAVESTATE_APP_SLICE="$T/slice" \
+          bash bin/savestate doctor 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep " hibernation "; }
+ok '[ "$(hib | tr -s " ")" = " ✓ hibernation set up" ]' "doctor: hibernation is set up, nothing against it"
+echo na > "$H/can"; ok '[ -z "$(hib)" ]' "  not set up on this computer: no line"
+echo yes > "$H/can"; printf 'UseKernelSuspendNotifiers: 0\nPreserveVideoMemoryAllocations: 1\n' > "$H/root/proc/driver/nvidia/params"
+ok '[ "$(hib | tr -s " ")" = " ✓ hibernation set up" ]' "  an NVIDIA card whose driver loads after waking up: fine"
+printf '# MODULES=(nvidia)\nMODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)\n' > "$H/root/etc/mkinitcpio.conf.d/10-chwd.conf"
+ok '[[ "$(hib)" == *"✗ hibernation"*"can'"'"'t wake up"*"out of /etc/mkinitcpio.conf.d/10-chwd.conf and run: sudo mkinitcpio -P"* ]]' "  one the boot image loads already (CachyOS): says so, and what to do"
+printf 'UseKernelSuspendNotifiers: 1\nPreserveVideoMemoryAllocations: 2\n' > "$H/root/proc/driver/nvidia/params"
+ok '[[ "$(hib)" == *"! hibernation"*"if the computer doesn'"'"'t wake up"* ]]' "  the same with a newer driver's way of saving memory: a hint"
+echo 'nvidia 0000:01:00.0: PM: pci_pm_freeze(): nv_pmops_freeze [nvidia] returns -5' > "$H/kernel"
+ok '[[ "$(hib)" == *"✗ hibernation"*"can'"'"'t wake up"* ]]' "  the kernel's log shows it happened: certain"
+rm "$H/root/proc/driver/nvidia/params" "$H/root/etc/mkinitcpio.conf.d/10-chwd.conf"; echo 'PM: hibernation: Failed to load image, recovering.' > "$H/kernel"
+ok '[[ "$(hib)" == *"✗ hibernation"*"couldn'"'"'t be resumed: hibernation: Failed to load image, recovering."* ]]' "  the last one failed for another reason: the kernel's words"
 
 echo "FAILURES: $FAILS"
 [ "$FAILS" = 0 ]

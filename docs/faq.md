@@ -15,6 +15,8 @@
 - [How much does Desktop Save States itself use?](#how-much-does-desktop-save-states-itself-use)
 - [Does it work on X11, GNOME or other desktops?](#does-it-work-on-x11-gnome-or-other-desktops)
 - [How do I keep one app always running?](#how-do-i-keep-one-app-always-running)
+- [How do I keep an app like Vesktop or Claude on every desktop?](#how-do-i-keep-an-app-like-vesktop-or-claude-on-every-desktop)
+- [The computer didn't wake up from hibernation](#the-computer-didnt-wake-up-from-hibernation)
 - [Something is stuck. What do I do?](#something-is-stuck-what-do-i-do)
 
 ### Will freezing crash my apps?
@@ -131,10 +133,11 @@ Desktop Save States was doing. It also works out whether Desktop Save States was
 around the problems more often than chance would explain. For a direct comparison, record
 one session normally and one after `savestate off` (then `savestate on`).
 
-One known way it can be involved: a frozen app that keeps its audio open straight to
-PipeWire (many native Linux games and some audio apps do) holds up other audio on the same
-device, which sounds like robotic or cut-off voices. The report names any app whose audio
-kept skipping.
+One known way it could be involved, until 1.6: a frozen app that uses PipeWire directly
+(Minecraft, mpv and some other games) holds up other audio on the same device, which sounds
+like robotic or cut-off voices; if it listens to your microphone, that goes silent in your
+calls. Since 1.6 such an app is taken off both before it freezes. The report names any app
+whose audio still kept skipping.
 
 ### My whole desktop went black, with only a text cursor
 
@@ -199,6 +202,7 @@ Yes, with a rule (`savestate rules`, or `savestate rule add APP SETTING`):
 code        keep-in-ram         # frozen, but never moved to swap
 floorp      swap-first          # when RAM runs low, this one goes first
 thunderbird freeze-after=10m    # keeps running 10 minutes after you leave its desktop
+claude      freeze-minimized    # freezes while it's minimized, even on this desktop
 ```
 
 The panel widget has buttons for "keep in RAM" and "keep running" too: hover over its icon
@@ -218,10 +222,10 @@ doesn't share memory bandwidth or CPU cache with that work.
 ### How much does Desktop Save States itself use?
 
 Almost nothing: a small Python service (about 20 MB of RAM) that sleeps until you switch
-desktops or open a window. While apps are frozen it looks at free RAM every few seconds
-(a tiny read, and not at all once everything frozen is in swap) and wakes every 15 seconds to look at the
-message bus, for a few milliseconds. The KWin script only runs when windows or desktops
-change, and sends one report per burst of changes.
+desktops, open a window or copy something. While apps are frozen it looks at free RAM
+every few seconds (a tiny read, and not at all once everything frozen is in swap) and wakes
+every 15 seconds to look at the message bus, for a few milliseconds. The KWin script only
+runs when windows or desktops change, and sends one report per burst of changes.
 
 ### Does it work on X11, GNOME or other desktops?
 
@@ -237,16 +241,28 @@ any systemd Linux, but window tracking relies on KWin, so other desktops are not
 
 ### How do I keep an app like Vesktop or Claude on every desktop?
 
-KDE forgets "All Desktops" when the app closes. To make it stick, give the app a window
-rule: right-click its title bar → More Actions → Configure Special Application
-Settings… → Add Property… → Virtual Desktop, set it to **Apply Initially** and **All
-Desktops**, then OK. Every window it opens then starts on all desktops, and you can still
-move one elsewhere for a while. (**Force** keeps it there for good.)
+Press <kbd>Meta</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> while you're in it (since 1.6). All its
+windows are then on every desktop, and every time it opens it's on every desktop again.
+Press it once more for only this desktop. The panel widget lists such apps, with a button
+to undo it, and has an "Every desktop" button for each app on other desktops. Underneath
+it's a rule (`savestate rules`), and there are two more like it:
 
-Desktop Save States goes along with it: an app with a window on all desktops never
-freezes, a window that opens on all desktops stays there when windows are put back
-after login (since 1.5.3), and while you're on a private desktop a window pinned to all
-desktops is kept out of screenshots and recordings like the rest of that desktop.
+```
+claude      all-desktops        # on every desktop
+thunderbird desktops=1,3        # on desktops 1 and 3 (numbers, or names without spaces)
+claude      freeze-minimized    # freeze it while all its windows are minimized
+```
+
+An app with a window on every desktop is always on the one you're on, so it never freezes.
+`freeze-minimized` is the way around that: minimize it, and it freezes until you bring it
+back.
+
+KDE's own "All Desktops" (right-click the title bar → Move to Desktop) works too, but KDE
+forgets it when the app closes, unless you give the app a window rule (More Actions →
+Configure Special Application Settings… → Virtual Desktop, **Apply Initially**, **All
+Desktops**). Desktop Save States goes along with both: after login, windows go back to
+every desktop they were on, and while you're on a private desktop, windows on every desktop
+are kept out of screenshots and recordings like the rest of it.
 
 ### Can I keep a desktop out of my screen recordings and streams?
 
@@ -266,6 +282,20 @@ a private desktop, and show on the others. It doesn't cover notifications (Plasm
 those: turn on Do Not Disturb while you record), the previews Plasma and KWin draw themselves (task
 manager tooltips, the Overview), a capture where you pick that one window on purpose, or
 programs that read the screen without going through KWin.
+
+### The computer didn't wake up from hibernation
+
+It booted normally instead, or showed a black screen and had to be restarted, so what was
+running is gone. Desktop Save States saves which apps and windows were open right before
+the computer sleeps, so your next login brings those back on their desktops, not the ones
+from your last logout. If some are missing, a notification offers to open them, or run
+`savestate reopen`.
+
+Why it happened: `savestate doctor` has a "hibernation" line. With an NVIDIA card the usual
+cause is that the driver is already loaded by the boot image while it's set to save its
+video memory: it can't let go of the card then, and resuming fails. Take the `nvidia`
+modules out of `MODULES` in `/etc/mkinitcpio.conf` (or the file in
+`/etc/mkinitcpio.conf.d/` that doctor names) and run `sudo mkinitcpio -P`.
 
 ### Something is stuck. What do I do?
 

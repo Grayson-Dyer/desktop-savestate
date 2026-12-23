@@ -1,0 +1,8 @@
+# Moving frozen apps' memory to swap happens in here: it gets the CPU time nothing else
+# wants, and none of a game's.
+[Unit]
+Description=Desktop Save States: moving frozen apps to swap, with CPU time nothing else wants
+Documentation=man:savestate(1)
+
+[Slice]
+CPUWeight=idle

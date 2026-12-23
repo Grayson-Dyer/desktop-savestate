@@ -6,7 +6,8 @@
         signal) whenever that changes
       - its Overview (the details), asked for only while `looking`: at once, then every
         2 seconds (every 15 on the desktop, where the details are always open)
-      - pausing and starting again, keeping an app running or in RAM, starting it
+      - pausing and starting again, keeping an app running, in RAM or on every desktop,
+        starting it
 */
 import QtQuick
 import org.kde.plasma.workspace.dbus as DBus
@@ -171,6 +172,10 @@ Item {
 
     function keepInRam(app, on) {
         backend.call("KeepInRam", "(sb)", [app, on])   // (it says when the rule is written)
+    }
+
+    function everywhere(scope, on) {
+        backend.call("Everywhere", "(sb)", [scope, on])      // (the same)
     }
 
     // Not on the bus: turned off or just not running?

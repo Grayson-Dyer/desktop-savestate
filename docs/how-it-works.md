@@ -42,7 +42,9 @@ the next safe point and simply isn't scheduled again until it is thawed. Nothing
 written anywhere and nothing is converted into a special format. It is the same idea as
 pausing a video: the frame stays on screen because nothing moved it.
 
-A frozen program uses **no CPU** and sends **no new work to the GPU**.
+A frozen program uses **no CPU** and sends **no new work to the GPU**. That goes for all of
+it: Electron apps (Discord, Vesktop, VS Code, Claude, Obsidian…) split themselves over two
+groups when they start, and both freeze together.
 
 ## Where a frozen program's data lives
 
@@ -89,10 +91,18 @@ on the **outside world** sees the gap:
   15 to 30 seconds). The program does not crash; it reacts as if your internet dropped.
 - **Timers and schedules** fire late, all at once when it resumes.
 - **Games** see one very long frame; most handle this fine, some skip ahead a little.
-- **Audio** stops and resumes cleanly.
+- **Audio** stops and resumes cleanly. An app that uses PipeWire itself (Minecraft, mpv,
+  some games) is taken off the sound card and the microphone just before it freezes and
+  put back when it resumes: PipeWire waits for each such app whenever the card needs sound,
+  so a frozen one would make everything else you hear stutter, and silence you in a call.
 - **Single-copy apps** (browsers, editors, settings): asking a frozen copy to open a new
   window would normally wait until you visit its desktop. Desktop Save States wakes it
-  for a few seconds instead, so the window opens where you are.
+  for a few seconds instead, so the window opens where you are. The same goes for a click
+  on a frozen app's tray icon, a file or link another program hands it, and closing it from
+  the task manager.
+- **Copy and paste:** what you copy stays with the app you copied it in until you paste it.
+  So that app keeps running for 5 minutes after the copy, or until you copy something else
+  (`SAVESTATE_PASTE_FOR`).
 - **Messages from other programs** (D-Bus): a frozen program can't read them, so they wait
   in the session's message bus. With dbus-broker (Arch's and CachyOS's default), all of
   your programs share one allowance there, and if waiting messages filled it the bus would
@@ -157,10 +167,17 @@ resume automatically). Press **Meta+K** first if you want the job to keep runnin
 
 - **Sleep** (suspend to RAM) keeps everything in RAM, frozen apps included; the machine just
   stops. Frozen apps are unaffected.
+- **If the computer never wakes up** (an empty battery, a hibernation it can't resume from),
+  or the session crashes, your next login starts from what was open then: which desktop
+  each window was on is saved as you go and once more right before the computer sleeps,
+  and so is Plasma's own list of apps to reopen, which it normally only writes when you log
+  out. If apps are still missing half a minute after such a login, a notification offers to
+  open them (`savestate reopen` does the same).
 - **Hibernate** writes all of RAM, compressed swap included, to the disk swap partition and
   powers off. At the next boot everything comes back exactly, every desktop and every frozen
   app. It's the only way frozen apps survive a power-off. NVIDIA systems need the driver's
-  video-memory preservation enabled (CachyOS enables it).
+  video-memory preservation enabled (CachyOS enables it), and then the driver must not be
+  loaded by the boot image already, or the computer can't resume: `savestate doctor` checks.
 - **Reboot or shut down** ends frozen apps like any other running program. Before that
   happens, Desktop Save States unfreezes everything so apps can save their state and close
   properly, and saves which desktop each window was on. After you log back in, Plasma
@@ -185,17 +202,51 @@ the same way. Save important work as usual, or hibernate.
 - Each app KDE starts runs in its own systemd scope (a cgroup) under `app.slice`.
 - The KWin script reports every window, its desktop and its type over D-Bus, once per
   burst of changes (a zero-length `QTimer` fires as soon as KWin has handled the events
-  at hand), reading each window's properties once.
+  at hand). It runs inside the compositor, so it reads as little as it can: what never
+  changes about a window once, the rest when KWin signals a change. A desktop switch reads
+  one property per window, its title. The service's answer to a report is usually empty; when your
+  rules changed it carries the ones the script applies (`all-desktops`, `desktops=`).
 - The service maps each window to its app's scope and writes `1` or `0` to that scope's
   `cgroup.freeze` file (cgroup v2 freezer). While an app stays frozen, later reports only
   read that file, at most every 5 seconds per app: a write takes the kernel's
   cgroup-wide lock even when nothing changes.
+- Electron apps (and some versions of Chromium) ask systemd for a scope named after their
+  main process (`app-org.chromium.Chromium-2530.scope`) and move only that there; the pages, the
+  GPU process and the rest stay in the unit the app was started in
+  (`app-vesktop@….service`), which then has no window. The service finds that unit through
+  the main process's children (`/proc/<pid>/task/*/children`, those with Chromium's
+  `--type=`), and treats both as one app if everything in the unit is the app's: not a
+  terminal or a launcher it was started from. An app goes by the names of both, so
+  `vesktop` in a rule or on the never-freeze list means what you'd expect.
 - Memory is moved to swap by short-lived child processes that write the app's size to
-  the scope's `memory.reclaim` file at idle CPU priority (`SCHED_IDLE`): the kernel then
-  compresses it into zram on CPU time nothing else wants. Up to 4 run at once (a quarter
+  the scope's `memory.reclaim` file: the kernel then compresses it into zram. They run in
+  a systemd group of their own (`savestate.slice`, `CPUWeight=idle`), which gets only CPU
+  time nothing else wants. (Idle priority alone counts only within a group: under full
+  load, helpers in the service's own group still took a quarter of the CPU from a game's
+  group in a test, against under 1% this way.) Up to 4 run at once (a quarter
   of the CPU threads); an app alone in line gets all of them, each asking for a share of
   it, since compressing gigabytes takes seconds per core. Switching back to the app kills
   them, which stops the move at once.
+- Before freezing an app that has one of PipeWire's data threads (`data-loop.0`), the
+  service runs `savestate-sound park`: it moves the app's streams, playing and recording,
+  to an output of their own that leads nowhere, the way a volume control moves an app to
+  another device (`target.object` in PipeWire's metadata), and unplugs them there.
+  WirePlumber knows where they are, so when the app thaws they go back to the right device,
+  also if you've switched to headphones meanwhile. Streams PipeWire doesn't wait for
+  (`node.async`) are left alone. If it doesn't work out within 2 seconds, everything stays
+  as it was and the app keeps running (`savestate why` says so).
+- Requests that wake a frozen app are seen on a listen-only D-Bus connection (method calls
+  to `org.kde.StatusNotifierItem`, `com.canonical.dbusmenu`, `org.freedesktop.Application`,
+  `org.gtk.Application` and `org.kde.KDBusService`), and through KWin, which notices when
+  a window doesn't answer (`unresponsive`).
+- That you copied something comes from KWin over Wayland (`ext-data-control`, as clipboard
+  managers use it); what you copied is never asked for. Which app it's in is the one you
+  were using at that moment, which the KWin script's next report says.
+- Before sleep and shutdown, logind waits for the service (a delay inhibitor, 5 seconds at
+  most): it saves `layout.json`, marked as asleep, and has Plasma's own
+  `plasma-fallback-session-save` note which apps are open, which takes a fraction of a
+  second. A layout still marked at login, or one that no logout finished, is how the next
+  session knows the last one broke off.
 - When: `SAVESTATE_SWAP_WHEN=low-ram` (the default) reads `MemAvailable` from
   `/proc/meminfo` (one `pread` on a file kept open) while a frozen app could still move,
   every 1 to 10 seconds depending on how far free RAM is above the line (it assumes a game
@@ -213,8 +264,11 @@ the same way. Save important work as usual, or hibernate.
   to 1% with the early move.
 - Rules (`rules.txt`) are read like the never-freeze list, again only when the file
   changes: `keep-in-ram` takes an app out of the moves, `swap-first` puts it first and
-  skips the 10 s wait, `swap-after` plans a move by time, and `freeze-after` replaces the
-  freeze delay for that app (the recheck timer is set for the soonest wait).
+  skips the 10 s wait, `swap-after` plans a move by time, `freeze-after` replaces the
+  freeze delay for that app (the recheck timer is set for the soonest wait), and
+  `freeze-minimized` stops minimized windows from counting as in sight.
+- The service is a Python module that the package ships compiled, which spares it a third
+  of its memory: about 20 MB, half of which is libraries other programs use too.
 - The panel widget talks to the service over D-Bus from QML (Plasma's own
   `org.kde.plasma.workspace.dbus` module), so it starts no programs, and it doesn't poll.
   It asks for the service's `Summary` (paused, how many apps are frozen and in swap, the
@@ -223,8 +277,9 @@ the same way. Save important work as usual, or hibernate.
   several apps in a row). The `Overview` (memory, swap, every app on other desktops and why
   it is or isn't frozen, problems) is asked for only while the details are on screen: when
   they open, when `Changed` arrives, and every 2 s (every 15 s on the desktop, where
-  they're always open). A click calls `SetPaused`; the buttons call `KeepRunning` and
-  `KeepInRam` (which runs `savestate rule`, so there's one way rules get written). When
+  they're always open). A click calls `SetPaused`; the buttons call `KeepRunning`,
+  `KeepInRam` and `Everywhere` (which run `savestate rule`, so there's one way rules get
+  written). When
   the service isn't on the bus, the widget asks the systemd user manager for its unit
   file's state: `masked` is `savestate off`; anything else is "not running", and a click
   calls `StartUnit`. Problems the widget shows: an app that couldn't be unfrozen (an error)
@@ -248,7 +303,7 @@ the same way. Save important work as usual, or hibernate.
   `hide`), so every login starts hidden. While no desktop is private, nothing runs for it.
 - While anything is frozen, the service reads the message bus's own figures every 15
   seconds (`org.freedesktop.DBus.Debug.Stats.GetStats`, which dbus-broker answers for
-  your own session bus). A frozen app with more than 1 MiB or 16 files waiting for it
+  your own session bus). A frozen app with more than 1 MiB or any files waiting for it
   is thawed for a second, longer while more keep arriving (at most 10 seconds), then
   frozen again. dbus-broker's per-user allowance on the session bus comes out at
   276,447,232 bytes with the standard settings: its launcher multiplies the session

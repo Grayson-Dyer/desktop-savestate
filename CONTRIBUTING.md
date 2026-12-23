@@ -19,9 +19,10 @@ If something is stuck, `savestate thaw-all` unfreezes everything right away.
 
 | Path | What it is |
 |---|---|
-| `kwin/` | KWin script: reports windows/desktops over D-Bus, registers Meta+K |
+| `kwin/` | KWin script: reports windows/desktops over D-Bus, puts windows where they belong, registers Meta+K and the other keys |
 | `plasmoid/` | The panel widget (QML; asks the service for its `Overview`) |
-| `lib/desktop-savestate-daemon` | The background service (Python, D-Bus `local.savestate`) |
+| `lib/savestate_daemon.py` | The background service (Python, D-Bus `local.savestate`); `lib/desktop-savestate-daemon` only starts it |
+| `lib/savestate-sound` | Takes a frozen app's sound off the sound card and microphone, and puts it back |
 | `lib/savestate-floorp-setup` | Per-desktop Floorp profile setup |
 | `bin/savestate` | The command-line tool |
 | `bin/savestate-floorp` | Launcher that opens the current desktop's Floorp |
@@ -29,14 +30,14 @@ If something is stuck, `savestate thaw-all` unfreezes everything right away.
 | `share/` | Default never-freeze list, settings and rules templates |
 | `man/savestate.1` | The manual |
 | `docs/` | How-it-works guide and FAQ |
-| `tests/` | Daemon unit tests, a KWin script simulation, command tests, an integration test that runs the real service on a private D-Bus bus, and the widget and KWin script in real Plasma |
+| `tests/` | Unit tests, a KWin script simulation and command tests; then the real service: on a private D-Bus bus, with real cgroups, under real systemd (with a real Chrome), with a real PipeWire, and with the KWin script and the widget in real Plasma |
 | `PKGBUILD`, `desktop-savestate.install`, `Makefile` | Arch packaging |
 
 ## Development
 
 ```sh
 make test          # daemon tests + KWin script simulation (needs python3; node optional)
-make integration   # the real service on a private D-Bus session (~20 s)
+make integration   # the real service on private D-Bus sessions, real cgroups and sound (~3 min)
 make plasma        # the widget and the KWin script in real Plasma, off-screen (CI runs it on Arch)
 makepkg -si        # build and install your working copy as a package
 savestate log      # watch the service while you try things
@@ -57,8 +58,8 @@ script.
 ## Releasing (maintainers)
 
 1. Bump the version in `PKGBUILD` (`pkgver`), `bin/savestate` (`VERSION`),
-   `lib/desktop-savestate-daemon` (`VERSION`), `kwin/metadata.json` and the `.TH` line of
-   `man/savestate.1`.
+   `lib/savestate_daemon.py` (`VERSION`), `kwin/metadata.json`, `plasmoid/metadata.json`,
+   `tests/cli.sh` and the `.TH` line of `man/savestate.1`.
 2. Move `[Unreleased]` entries in `CHANGELOG.md` under the new version and date.
 3. Regenerate `.SRCINFO`: `makepkg --printsrcinfo > .SRCINFO`.
 4. Commit and push, then publish the release: either push a tag

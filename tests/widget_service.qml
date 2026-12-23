@@ -67,6 +67,7 @@ Item {
                     + " problem=" + s.problem)
                 s.keepRunning("app-code-1.scope", true)
                 s.keepInRam("code", false)
+                s.everywhere("app-code-1.scope", true)
                 step = 3
             }
             break

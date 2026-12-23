@@ -32,7 +32,10 @@ Rectangle {
     readonly property var overview: ({version: "1.4.0", paused: false, note: "", swap_when: "low-ram",
         total: 31.2 * gib, free: 13.1 * gib, keep_free: 7.8 * gib, game: false, low: false,
         swap_total: 40 * gib, swap_free: 36.7 * gib, frozen_ram: 2.9 * gib, frozen_swap: 2.6 * gib,
-        private: {desktops: ["Desktop 3"], shown: false}, problems: [], apps: apps})
+        private: {desktops: ["Desktop 3"], shown: false}, problems: [], apps: apps,
+        shared: [{scope: "app-a.scope", name: "Claude", icon: "claude", desktop: "All desktops", rule: true, all: true, fixed: false},
+                 {scope: "app-b.scope", name: "Vesktop", icon: "vesktop", desktop: "All desktops", rule: false, all: true, fixed: false},
+                 {scope: "app-c.scope", name: "Thunderbird", icon: "thunderbird", desktop: "Desktop 1, Desktop 3", rule: true, all: false, fixed: false}]})
 
     color: Kirigami.Theme.backgroundColor
     width: column.implicitWidth + 32

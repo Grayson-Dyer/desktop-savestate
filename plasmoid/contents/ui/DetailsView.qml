@@ -1,7 +1,7 @@
 /*
     The widget's details (on hover, on the desktop, or kept open): whether it's freezing,
     what's wrong if anything is, how full RAM and swap are and how much of that is frozen
-    apps, and every app on other desktops with what it's doing.
+    apps, every app on other desktops with what it's doing, and the apps on several.
 */
 import QtQuick
 import QtQuick.Layouts
@@ -22,11 +22,13 @@ Item {
     signal start()
     signal keepRunning(string scope, bool on)
     signal keepInRam(string app, bool on)
+    signal everywhere(string scope, bool on)
     signal privateShow(bool show)
 
     readonly property var info: overview || ({})
     readonly property var privateDesktops: info.private ? info.private.desktops || [] : []
     readonly property var apps: info.apps || []
+    readonly property var sharedApps: info.shared || []
     readonly property bool working: mode === "on" || mode === "paused"
     readonly property int shownApps: 8
 
@@ -351,6 +353,7 @@ Item {
                     app: modelData
                     onKeepRunning: on => view.keepRunning(modelData.scope, on)
                     onKeepInRam: on => view.keepInRam(modelData.id, on)
+                    onEverywhere: on => view.everywhere(modelData.scope, on)
                 }
             }
             PlasmaComponents.Label {
@@ -360,6 +363,58 @@ Item {
                 text: "and " + (view.apps.length - view.shownApps) + " more (savestate why lists them all)"
                 font: Kirigami.Theme.smallFont
                 opacity: 0.75
+            }
+        }
+
+        // --- the apps on several desktops ------------------------------------------------
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: view.working && view.sharedApps.length > 0
+            spacing: 0
+
+            PlasmaComponents.Label {
+                Layout.fillWidth: true
+                text: "On several desktops (" + view.sharedApps.length + ")"
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: view.sharedApps
+                RowLayout {
+                    id: sharedRow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                    spacing: Kirigami.Units.smallSpacing * 2
+                    Kirigami.Icon {
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                        source: sharedRow.modelData.icon || "application-x-executable"
+                        fallback: "application-x-executable"
+                    }
+                    PlasmaComponents.Label {
+                        text: sharedRow.modelData.name
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: Kirigami.Units.gridUnit * 11
+                    }
+                    PlasmaComponents.Label {
+                        Layout.fillWidth: true
+                        text: (sharedRow.modelData.all ? "every desktop" : sharedRow.modelData.desktop)
+                              + (sharedRow.modelData.rule ? "" : ", for now")
+                        font: Kirigami.Theme.smallFont
+                        elide: Text.ElideRight
+                        opacity: 0.75
+                    }
+                    PlasmaComponents.ToolButton {
+                        // (its rule in rules.txt; a Floorp copy can't have one of its own)
+                        visible: sharedRow.modelData.all && !sharedRow.modelData.fixed
+                        text: sharedRow.modelData.rule ? "Only here" : "Always"
+                        icon.name: sharedRow.modelData.rule ? "window-unpin" : "window-pin"
+                        font: Kirigami.Theme.smallFont
+                        Accessible.name: sharedRow.modelData.rule ? "Show it only on this desktop"
+                                                                  : "Open it on every desktop from now on"
+                        onClicked: view.everywhere(sharedRow.modelData.scope, !sharedRow.modelData.rule)
+                    }
+                }
             }
         }
 

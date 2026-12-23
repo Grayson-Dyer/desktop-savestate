@@ -116,6 +116,7 @@ PlasmoidItem {
                     onStart: service.start()
                     onKeepRunning: (scope, on) => service.keepRunning(scope, on)
                     onKeepInRam: (app, on) => service.keepInRam(app, on)
+                    onEverywhere: (scope, on) => service.everywhere(scope, on)
                     onPrivateShow: show => service.privateShow(show)
                 }
             }
@@ -146,6 +147,7 @@ PlasmoidItem {
             onStart: service.start()
             onKeepRunning: (scope, on) => service.keepRunning(scope, on)
             onKeepInRam: (app, on) => service.keepInRam(app, on)
+            onEverywhere: (scope, on) => service.everywhere(scope, on)
             onPrivateShow: show => service.privateShow(show)
         }
     }

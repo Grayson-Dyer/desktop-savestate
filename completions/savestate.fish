@@ -1,6 +1,6 @@
 # fish completions for savestate (Desktop Save States)
 complete -c savestate -f
-set -l cmds status why layout pause resume thaw-all exclude rules rule settings log start off on doctor trace private floorp-setup floorp-undo migrate version help
+set -l cmds status why layout pause resume thaw-all exclude rules rule settings reopen log start off on doctor trace private floorp-setup floorp-undo migrate version help
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a status       -d "What's frozen and its memory use"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a why          -d "Why each app is or isn't frozen"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a layout       -d "Where windows go back after a restart"
@@ -11,6 +11,8 @@ complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a exclude     
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a rules        -d "Edit rules for single apps"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a rule         -d "Add or remove one app rule"
 complete -c savestate -n "__fish_seen_subcommand_from rule; and not __fish_seen_subcommand_from add remove" -a "add remove"
+complete -c savestate -n "__fish_seen_subcommand_from rule; and __fish_seen_subcommand_from add remove; and test (count (commandline -opc)) -eq 4" -a "keep-in-ram swap-first swap-after=10m freeze-after=30s all-desktops desktops=1,3 freeze-minimized"
+complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a reopen       -d "Open the apps that aren't back after a crash"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a settings     -d "Edit freeze and swap settings"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a log          -d "Watch it work, live"
 complete -c savestate -n "not __fish_seen_subcommand_from $cmds" -a start        -d "Start it in this session"
