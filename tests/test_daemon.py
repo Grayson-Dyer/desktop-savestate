@@ -1217,6 +1217,24 @@ assert len(amounts) == 3 and sum(a for w in amounts for _n, a in w) == 900, amou
 assert {n for w in amounts for n, _a in w} == {SCOPE, HOME_UNIT}, "both of its groups"
 assert d.frozen[SCOPE]["reclaimed"] and f"swap   {SCOPE}  900 MiB -> 900 MiB in RAM" in logs
 d.spawn_reclaim = _spawn
+# two apps move at once, and systemd puts the first one's helper in its group before the
+# second's: that one starts, though the other is still waiting
+asked = []; d.session_bus = types.SimpleNamespace(call_async=lambda *a, **k: asked.append(a))
+for n in ("app-tiny-3.scope", "app-mid-2.scope"):
+    d.set_frozen(n, True); d.frozen[n] = {"since": clock[0], "reclaimed": False, "reclaim_timer": 0, "kin": []}
+    _real_open(os.path.join(tmp, n, "memory.reclaim"), "w").close(); d.swap_queue.append(n)
+d.start_swaps(); assert len(asked) == 2 and len(child_watches) >= 2, "each app's helpers get a group"
+assert asked[0][3] == "StartTransientUnit" and asked[0][5][2][0] == ("Slice", "savestate.slice") and \
+    asked[0][5][2][1] == ("PIDs", sorted(d.swaps["app-tiny-3.scope"]["pids"])), asked[0]
+_time.sleep(0.2); assert not _real_open(os.path.join(tmp, "app-tiny-3.scope", "memory.reclaim")).read(), "waiting for systemd"
+asked[0][6]()
+for _ in range(200):
+    if _real_open(os.path.join(tmp, "app-tiny-3.scope", "memory.reclaim")).read(): break
+    _time.sleep(0.01)
+assert _real_open(os.path.join(tmp, "app-tiny-3.scope", "memory.reclaim")).read(), "it starts by itself"
+assert not _real_open(os.path.join(tmp, "app-mid-2.scope", "memory.reclaim")).read(); asked[1][7]("no systemd"); finish_children()
+assert _real_open(os.path.join(tmp, "app-mid-2.scope", "memory.reclaim")).read() and not d.gates, "an error: it runs where it is"
+for n in ("app-tiny-3.scope", "app-mid-2.scope"): d.unfreeze(n)
 # messages piling up for a process in its other unit: the whole app gets to read them
 assert d.frozen_app(HOME_UNIT) == SCOPE and d.frozen_app("app-other-1.scope") is None and d.frozen_app(None) is None
 d.drain(SCOPE, "a test"); assert fz(SCOPE) == "0" and fz(HOME_UNIT) == "0"
@@ -1262,11 +1280,20 @@ helper.kill(); helper.wait(); del pidmap[os.getpid()]
 assert d.kin_of("app-steam@autostart.service") == [] and d.kin_of(f"app-foo-{os.getpid()}.scope") == [], "not one of those apps"
 term.stdin.close(); term.wait()
 # a script the app was started with counts as its own (Arch's /usr/bin/vesktop is one)
-wrap = _sp.Popen(["bash", "-c", f"{sys.executable} -c \"{SLEEP % 1}\"; true"], stdout=_sp.PIPE, stdin=_sp.PIPE, text=True)
-wkid = int(wrap.stdout.readline()); wmain = d.parent_of(wkid)
+script = os.path.join(tempfile.mkdtemp(), "vesktop"); _real_open(script, "w").write(f"#!/bin/bash\nsleep 60 &\necho $!\n{sys.executable} -c \"{SLEEP % 1}\"\nkill %1\n"); os.chmod(script, 0o755)
+wrap = _sp.Popen([script], stdout=_sp.PIPE, stdin=_sp.PIPE, text=True)
+beside, wkid = int(wrap.stdout.readline()), int(wrap.stdout.readline()); wmain = d.parent_of(wkid)
 unit(f"app-org.chromium.Chromium-{wmain}.scope", [wmain]); unit("app-wrapped@1.service", [wrap.pid, wkid])
 assert d.parent_of(wmain) == wrap.pid and d.kin_of(f"app-org.chromium.Chromium-{wmain}.scope") == ["app-wrapped@1.service"]
+unit("app-wrapped@1.service", [wrap.pid, wkid, beside])
+assert d.kin_of(f"app-org.chromium.Chromium-{wmain}.scope") == [], "the script started something else, too"
 wrap.stdin.close(); wrap.wait(); wrap.stdout.close()
+# ...but not a launcher that happens to have a browser inside (Steam)
+steam = _sp.Popen([sys.executable, "-c", f"import subprocess,sys; subprocess.run([sys.executable, '-c', {SLEEP % 1!r}])"], stdout=_sp.PIPE, stdin=_sp.PIPE, text=True)
+skid = int(steam.stdout.readline()); smain = d.parent_of(skid)
+unit(f"app-org.chromium.Chromium-{smain}.scope", [smain]); unit("app-steam@1.service", [steam.pid, skid])
+assert d.kin_of(f"app-org.chromium.Chromium-{smain}.scope") == [], "Steam isn't a piece of its browser"
+steam.stdin.close(); steam.wait(); steam.stdout.close()
 # one that only has the name Electron apps share goes by its window class
 unit(f"app-org.chromium.Chromium-{main_}.scope", [main_]); shutil.rmtree(os.path.join(tmp, HOME_UNIT)); unit(SCOPE, [main_, kid1, kid2])
 _real_open(d.EXCLUDE_FILE, "w").write("vesk\n"); _real_open(d.RULES_FILE, "w").write("")

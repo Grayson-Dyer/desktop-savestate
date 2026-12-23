@@ -52,8 +52,9 @@ uses [Semantic Versioning](https://semver.org/).
 - Chrome, and apps built on it (Discord, Vesktop, VS Code, Claude, Bitwarden, Obsidian...),
   hardly froze: when they start, they move their main process to a group of its own, and only
   that was frozen and moved to swap. Their pages, video and network went on running. The
-  whole app freezes now, and the never-freeze list, rules and `savestate why` know it by its
-  name, not as `org.chromium.chromium`.
+  whole app freezes now, with whatever runs inside it (a server in VS Code's terminal, a
+  download): <kbd>Meta</kbd>+<kbd>K</kbd> keeps one running. The never-freeze list, rules
+  and `savestate why` know it by its name, not as `org.chromium.chromium`.
 - A frozen app that plays through PipeWire itself (Minecraft, mpv, some games) held up the
   sound of everything else, heard as robotic or cut-off voices. It's taken off the sound
   card before it freezes and put back when it resumes, on the output you use by then.

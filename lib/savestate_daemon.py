@@ -663,19 +663,20 @@ def all_belongs_to(unit, main, own):
     while p > 1 and p not in above:
         above.add(p)
         p = parent_of(p)
-    home = os.path.dirname((program_of(main) or ("",))[0])
+    folder = os.path.dirname((program_of(main) or ("",))[0])
     for pid in inside:
-        top, parent = pid, parent_of(pid)
-        while parent in inside:
-            top, parent = parent, parent_of(parent)
+        if pid in above:
+            if os.path.basename((program_of(pid) or ("",))[0]) in SHELLS:
+                continue                       # the script the app was started with
+            return False                       # a launcher, a terminal...
+        parent = parent_of(pid)
+        while parent in inside and parent not in above:
+            pid, parent = parent, parent_of(parent)
         if parent and scope_of(parent) == own:
             continue                           # the app started it
-        if top in above:
-            if proc_text(top, "comm").strip() in SHELLS:
-                continue                       # the script the app was started with
-        elif home and os.path.dirname((program_of(top) or ("",))[0]) == home:
-            continue                           # the app started it and let go (its crash handler)
-        return False
+        if parent in inside or not folder or os.path.dirname((program_of(pid) or ("",))[0]) != folder:
+            return False
+        # (left: something from the app's own folder that let go of it, like its crash handler)
     return bool(inside)
 
 
@@ -808,9 +809,13 @@ def unfreeze(name, reason=""):
 
 
 def thaw_ours(reason):
+    """Thaw every app of ours, and let the ones about to freeze be."""
     with lock:
         for name in list(frozen):
             unfreeze(name, reason)
+        for name in list(pending):
+            del pending[name]
+            want_sound(name, True)
 
 
 def thaw_leftovers():
@@ -897,11 +902,7 @@ def apply(windows, scopes=None):
             changed()
         now = time.monotonic()
         if paused or now < ending["until"]:
-            if frozen:
-                thaw_ours("paused" if paused else "session ending")
-            for name in pending:
-                want_sound(name, True)
-            pending.clear()
+            thaw_ours("paused" if paused else "session ending")
             return
         if scopes is None:
             scopes = scopes_by_pid(windows)
@@ -1143,7 +1144,7 @@ def start_swaps():
         parts = 1 if swap_queue else SWAP_JOBS - len(swap_pids)
         parts = max(1, min(parts, before // (256 << 20)))    # (small apps: one is plenty)
         job = {"pids": set(), "since": state["since"], "before": before, "err": 0, "stopped": False}
-        go = []                        # (each child waits for its pipe to close)
+        go = []                        # (each child waits for its gate to open)
         for share in shares(sizes, parts):
             try:
                 pid = spawn_reclaim(share, go)
@@ -1183,28 +1184,34 @@ def queue_swap(name):
     start_swaps()
 
 
+gates = set()        # what keeps children waiting: pipe ends to close (see spawn_reclaim())
+
+
 def spawn_reclaim(work, go):
     """Fork a child that asks the kernel to move memory to swap, [(memory.reclaim file,
-    bytes), ...], with idle priority, once the pipe it adds to `go` closes. Its exit code
-    is the error number (0 = all done)."""
-    ready, close = os.pipe()
+    bytes), ...], with idle priority, once its gate opens: a pipe, whose other end this adds
+    to `go`, closes. Its exit code is the error number (0 = all done)."""
+    ready, gate = os.pipe()
     with warnings.catch_warnings():    # (GLib's idle helper thread: nothing to share here)
         warnings.simplefilter("ignore", DeprecationWarning)
         try:
             pid = os.fork()
         except OSError:
             os.close(ready)
-            os.close(close)
+            os.close(gate)
             raise
     if pid:
         os.close(ready)
-        go.append(close)
+        go.append(gate)
+        gates.add(gate)
         return pid
     code = 0                           # the child: plain system calls only, then exit
     try:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)   # stopping the service stops it
         signal.signal(signal.SIGINT, signal.SIG_DFL)
-        for fd in (close, *go):        # (its own pipe's other end, and the earlier ones')
+        # (its own gate and the others' still closed ones would stay shut with a copy of them
+        # in here, and the computer would wait for this one before it sleeps)
+        for fd in (gate, *gates, *(fd for fd in sleep_lock if fd is not None)):
             os.close(fd)
         try:                           # its name in top/htop while it runs
             comm = os.open("/proc/self/comm", os.O_WRONLY)
@@ -1242,6 +1249,7 @@ def idle_group(pids, go):
     whose share of a busy CPU they'd still take from a game."""
     def start(*_):
         while go:
+            gates.discard(go[-1])
             os.close(go.pop())
     if not pids or session_bus is None:
         return start()
@@ -1877,7 +1885,7 @@ class ClipboardWatch:
 
     def __init__(self, path, copied):
         self.copied, self.data, self.found = copied, b"", {}
-        self.device, self.first = None, True
+        self.settled = False                      # (what was copied before we came isn't news)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(path)
         self.sock.setblocking(False)
@@ -1932,15 +1940,15 @@ class ClipboardWatch:
             self.bind("wl_seat", 4)
             self.bind(manager, 5)
             self.send(5, 1, struct.pack("=II", 6, 4))   # get_data_device(object 6, the seat)
-            self.device = 6
+            self.send(1, 0, struct.pack("=I", 7))       # sync -> object 7: told what's there now
+        elif obj == 7:
+            self.settled = True
         elif obj == 6 and opcode in (1, 3):       # selection (1), or the middle-click one (3)
             offer = struct.unpack("=I", args)[0]
             if offer:
                 self.send(offer, 1)               # (destroy it: all we wanted to know)
-            if opcode == 1 and offer:
-                if not self.first:                # (what was there when we connected isn't news)
+                if opcode == 1 and self.settled:
                     self.copied()
-            self.first = self.first and opcode != 1
 
     def close(self, removed=False):
         if not removed:
@@ -2233,7 +2241,7 @@ def start_fresh_session():
     save_layout()
     thaw_ours("new login")
     set_kept(list(kept), False)
-    for state in (pending, protected, grace, tracked, drain_logged, apps):
+    for state in (protected, grace, tracked, drain_logged, apps):
         state.clear()
     desktops_now[:] = []
     ending["until"] = 0.0
@@ -2649,9 +2657,10 @@ def missing_apps():
     out = {}
     for e in restore["pool"]:
         app = e.get("app") or ""
-        if (not app or app in out or e["used"] or e.get("floorp") or e["cls"] in FLOORP_CLASSES
+        if (not app or app in out or e["used"] or e.get("removed_at") is not None
+                or (e["cls"] in FLOORP_CLASSES and os.path.exists(FLOORP_CONF))
                 or {app.lower(), e["cls"]} & (running | set(left_out))):
-            continue                   # (Floorp: opened by launch_missing_floorp())
+            continue                   # (closed before the end; Floorp: see launch_missing_floorp())
         entry = desktop_entry(app)
         if entry and entry[2] and not entry[3]:
             out[app] = (entry[0], entry[2])
@@ -2751,7 +2760,6 @@ def session_ending(on, why=""):
                 if session_end[0] is None:
                     session_end[0] = time.time()
             thaw_ours(f"session {why}")
-            pending.clear()
         else:
             if ending["until"]:
                 log("session continues: freezing resumes")
@@ -2809,6 +2817,7 @@ def take_sleep_lock():
     def taken(fd):
         if sleep_lock[0] is None and not ending["until"]:
             sleep_lock[0] = fd.take()  # (else it closes by itself)
+            os.set_inheritable(sleep_lock[0], False)     # (not into programs started from here)
 
     def failed(e):
         log(f"[warn] can't have the computer wait before it sleeps ({e})")
@@ -2867,7 +2876,8 @@ def save_plasma_session():
     if tool is None or not RESTORE or login_mode() != "restorePreviousLogout":
         return False
     try:
-        spawn_detached([tool], session_environment(), on_exit=lambda *_: let_go())
+        # (if it ends only after the computer woke up again, there's a new lock by then)
+        spawn_detached([tool], session_environment(), on_exit=lambda *_: asleep["since"] and let_go())
     except OSError as e:
         log(f"[warn] couldn't run {tool}: {e}")
         return False
