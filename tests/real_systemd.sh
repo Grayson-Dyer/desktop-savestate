@@ -1,6 +1,9 @@
 #!/bin/bash
 # The installed service under the real systemd (your user manager), with real apps in real
 # scopes, real memory and swap, and the real logind. KWin's reports are the test's own.
+# With Google Chrome (or, in $ELECTRON, an Electron app to run) and Xvfb installed, also
+# that one: such apps leave their pages and GPU process in the unit they were started in,
+# and move their main process to a scope of its own.
 #   tests/real_systemd.sh      (after "make install"; for a machine where nobody uses it:
 #                               CI. Needs a user manager, a session bus and swap)
 set -u
@@ -44,14 +47,52 @@ report true > /dev/null; ok '! stopped' "in sight: it runs"
 report false > "$T/reply"; ok_within 3 'stopped' "out of sight: frozen"
 ok 'grep -q "heard" "$T/reply"' "  the report's answer has the rules for the KWin script"
 ok_within 10 '[ "$(cat "$ROOT/savestate.slice/cpu.idle")" = 1 ]' "its memory moves to swap in a group that only gets idle CPU time"
-ok 'grep -qx savestate-swap $(sed "s#.*#/proc/&/comm#" "$ROOT"/savestate.slice/savestate-swap-*.scope/cgroup.procs)' "  that's where the helpers are" || { find "$ROOT/savestate.slice"; }
+ok_within 5 'grep -qx savestate-swap $(sed "s#.*#/proc/&/comm#" "$ROOT"/savestate.slice/savestate-swap-*.scope/cgroup.procs)' "  that's where the helpers are"
 ok_within 60 'jour | grep -q "^swap   app-hog-1.scope"' "  done"
 ok '[ "$(cat "$S/app-hog-1.scope/memory.swap.current")" -gt $((500 << 20)) ]' "  most of it is in swap ($(($(cat "$S/app-hog-1.scope/memory.swap.current") >> 20)) MiB)"
 ok_within 5 '! ls -d "$ROOT"/savestate.slice/savestate-swap-*.scope' "  and the helpers' group is gone"
-launch app-hog-2.scope 1; ok_within 5 '! stopped' "opened again: systemd says so, and the frozen one is woken"
+ok 'stopped' "frozen still"; launch app-hog-2.scope 1; ok_within 5 '! stopped' "opened again: systemd says so, and the frozen one is woken"
 ok 'jour | grep -q "^wake   app-hog-1.scope  (you launched hog again)"' "  and the log says why"
 report true > /dev/null; ok '! stopped' "back in sight: it runs, with its memory from swap"
 report false > /dev/null; ok_within 3 'stopped' "away: frozen again"
+
+chromium_app() {   # chromium_app NAME COMMAND...: an app that splits itself over two units
+  local name=$1 unit="app-$1\\x2dapp@77.service" main scope
+  systemd-run --user --quiet --collect --slice=app.slice --unit="$unit" --setenv=DISPLAY=:77 "${@:2}"
+  main=$(systemctl --user show -p MainPID --value "$unit")
+  if ! ok_within 30 '[[ "$(cat /proc/'"$main"'/cgroup)" == */app.slice/app-*-'"$main"'.scope ]]' "$name moves its main process to a scope of its own"; then
+    systemctl --user status "$unit" --no-pager | head -30; return
+  fi
+  scope=$(basename "$(cut -d: -f3 "/proc/$main/cgroup")"); sleep 4
+  echo "        $scope and $unit, with $(wc -l < "$S/$unit/cgroup.procs") processes: $(sed 's#.*#/proc/&/cmdline#' "$S/$unit/cgroup.procs" | while read -r f; do tr '\0' '\n' < "$f" | grep -m1 -o -- '--type=[a-z-]*' || basename "$(tr '\0' ' ' < "$f" | cut -d' ' -f1)"; done | sort | uniq -c | tr -s ' \n' ' ')"
+  see() { busctl --user --json=short call local.savestate /local/savestate local.savestate Update s '{"script":5,"current":"Desktop 1","desktops":[["d1","Desktop 1"],["d2","Desktop 2"]],"windows":[['"$main"','"$1"',"Desktop 2","'"$name"'","A page","normal",false,["d2"],"{b}",false,"'"$name"'"]]}' >/dev/null; }
+  used() { cat "$S/$scope/cpu.stat" "$S/$unit/cpu.stat" | awk '/^usage_usec/ { n += $2 } END { print n }'; }
+  see true; sleep 1; local a b; a=$(used); sleep 1; b=$(used)
+  ok "[ $((b - a)) -gt 1000 ]" "  in sight: it uses the CPU ($(((b - a) / 1000)) ms in a second)"
+  see false; ok_within 4 'grep -q "frozen 1" "$S/'"$scope"'/cgroup.events" && grep -q "frozen 1" "$S/'"${unit//\\/\\\\}"'/cgroup.events"' "  out of sight: both units are frozen"
+  sleep 0.5; a=$(used); sleep 1; b=$(used); ok "[ $((b - a)) = 0 ]" "  none of it uses the CPU any more ($((b - a)) us in a second)"
+  ok_within 40 'jour | grep -q "^swap   '"$scope"'"' "  its memory moves to swap"
+  ok 'busctl --user --json=short call local.savestate /local/savestate local.savestate Explain | grep -q "FROZEN"' "  and savestate why knows it"
+  see true; ok_within 3 'grep -q "frozen 0" "$S/'"$scope"'/cgroup.events" && grep -q "frozen 0" "$S/'"${unit//\\/\\\\}"'/cgroup.events"' "  back: all of it runs"
+  systemctl --user stop "$unit" "$scope" 2>/dev/null
+}
+if command -v Xvfb >/dev/null; then
+  Xvfb :77 -screen 0 1024x768x24 >/dev/null 2>&1 & XV=$!; sleep 1
+  PAGE='data:text/html,<title>A page</title><script>setInterval(() => { for (let i = 0; i < 1e6; i++); }, 50)</script>'
+  if command -v google-chrome >/dev/null; then
+    chromium_app chrome google-chrome --user-data-dir="$T/chrome" --no-first-run --no-default-browser-check "$PAGE"
+  fi
+  if [ -n "${ELECTRON:-}" ]; then
+    mkdir "$T/electron"; echo '{"name": "my-electron", "version": "1.0.0", "main": "main.js"}' > "$T/electron/package.json"
+    cat > "$T/electron/main.js" <<JS
+const { app, BrowserWindow } = require("electron");
+app.whenReady().then(() => new BrowserWindow({ width: 400, height: 300 }).loadURL(\`$PAGE\`));
+JS
+    chromium_app electron "$ELECTRON" --no-sandbox "$T/electron"
+  fi
+  kill "$XV" 2>/dev/null
+fi
+
 systemctl --user stop desktop-savestate.service; ok_within 3 '! stopped' "the service stops: everything runs"
 ok '! jour | grep -E "Traceback|\[error\]|\[warn\]"' "no errors or warnings in its log"
 ok '! systemd-inhibit --list --no-pager 2>/dev/null | grep -q "Desktop Save States"' "logind doesn't wait for it any more"

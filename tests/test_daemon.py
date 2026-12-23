@@ -63,7 +63,7 @@ for _k in [k for k in os.environ if k.startswith("SAVESTATE_")]:
 tmp = tempfile.mkdtemp(); os.environ["SAVESTATE_APP_SLICE"] = tmp; os.environ["HOME"] = tempfile.mkdtemp(); os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
 # (nor its KDE settings: CachyOS, for one, has its own defaults in XDG_CONFIG_DIRS)
 os.environ.pop("XDG_CONFIG_HOME", None); os.environ["XDG_CONFIG_DIRS"] = tempfile.mkdtemp()
-d = types.ModuleType("d"); exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), d.__dict__)
+d = types.ModuleType("d"); exec(compile(open("lib/savestate_daemon.py").read(), "daemon", "exec"), d.__dict__)
 UID = os.getuid()
 d.FREEZE_DELAY = 0   # most tests: freeze immediately; the delay is tested at the end
 # The older tests: frozen apps move to swap 2 minutes after freezing, one at a time
@@ -391,7 +391,7 @@ assert "app-floorp-desktop-3-777.scope" not in d.protected
 d.critical_in = _crit; d.scope_of = _scope
 
 # moving memory to swap: one timer per freeze, stale timers ignored, nothing polls
-assert "time.sleep(10)" not in _real_open("lib/desktop-savestate-daemon").read()
+assert "time.sleep(10)" not in _real_open("lib/savestate_daemon.py").read()
 _real_open(d.EXCLUDE_FILE, "w").write("vesktop\nkonsole\n")   # as by default: Konsole never freezes
 for n in list(d.frozen): d.set_frozen(n, False)
 d.frozen.clear(); reclaim_timers.clear(); d.RECLAIM_AFTER = 120
@@ -452,7 +452,7 @@ msg = types.SimpleNamespace(get_interface=lambda: "org.kde.KWin.Session", get_me
 assert d.on_monitor_message(None, msg) == dbus.lowlevel.HANDLER_RESULT_HANDLED
 other = types.SimpleNamespace(get_interface=lambda: "org.example.Other", get_member=lambda: "Foo", get_args_list=lambda: [])
 assert d.on_monitor_message(None, other) == dbus.lowlevel.HANDLER_RESULT_HANDLED
-assert "set_exit_on_disconnect(False)" in _real_open("lib/desktop-savestate-daemon").read()
+assert "set_exit_on_disconnect(False)" in _real_open("lib/savestate_daemon.py").read()
 d.session_ending(False)
 print("performance changes OK")
 
@@ -877,7 +877,7 @@ def fresh_daemon(**env):
     os.environ.update(env)
     try:
         m = types.ModuleType("m")
-        exec(compile(open("lib/desktop-savestate-daemon").read(), "daemon", "exec"), m.__dict__)
+        exec(compile(open("lib/savestate_daemon.py").read(), "daemon", "exec"), m.__dict__)
         return m
     finally:
         for k in env:

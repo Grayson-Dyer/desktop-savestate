@@ -12,7 +12,7 @@ import types
 
 src = open(sys.argv[1]).read()
 d = types.ModuleType("savestate_daemon")
-exec(compile(src, "desktop-savestate-daemon", "exec"), d.__dict__)
+exec(compile(src, "savestate_daemon.py", "exec"), d.__dict__)
 pids = {int(k): v for k, v in json.loads(os.environ.get("FAKE_SCOPES") or "{}").items()}
 if os.environ.get("FAKE_SCOPES_FILE"):
     def look(pid):

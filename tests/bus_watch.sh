@@ -17,7 +17,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 PY=${PYTHON:-python3}
-DAEMON=$(realpath "${1:-lib/desktop-savestate-daemon}")
+DAEMON=$(realpath "${1:-lib/savestate_daemon.py}")
 for tool in dbus-broker-launch systemd-socket-activate; do
   command -v "$tool" >/dev/null || { echo "skipped: $tool isn't installed"; exit 0; }
 done

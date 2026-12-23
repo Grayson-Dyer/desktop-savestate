@@ -6,7 +6,7 @@
 # Needs python-dbus, python-gobject and a cgroup v2 tree it may make groups in; skips without.
 set -u
 cd "$(dirname "$0")/.." || exit 1
-PY=${PYTHON:-python3}; DAEMON=${1:-lib/desktop-savestate-daemon}; T=$(mktemp -d); U=$(id -u)
+PY=${PYTHON:-python3}; DAEMON=${1:-lib/savestate_daemon.py}; T=$(mktemp -d); U=$(id -u)
 for CG in /sys/fs/cgroup /sys/fs/cgroup/unified ""; do [ -e "$CG/cgroup.controllers" ] && break; done
 ROOT=$CG/savestate-test-$$
 if [ -z "$CG" ] || ! mkdir "$ROOT" 2>/dev/null || [ ! -e "$ROOT/cgroup.freeze" ]; then

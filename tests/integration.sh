@@ -7,7 +7,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 PY=${PYTHON:-python3}
-DAEMON=${1:-lib/desktop-savestate-daemon}; T=$(mktemp -d); S=$T/slice; mkdir -p $S $T/home $T/run
+DAEMON=${1:-lib/savestate_daemon.py}; T=$(mktemp -d); S=$T/slice; mkdir -p $S $T/home $T/run
 for n in app-code-1.scope app-floorp-desktop-2-5.scope app-code-2.scope; do
   mkdir -p $S/$n; echo 0 > $S/$n/cgroup.freeze; : > $S/$n/cgroup.procs
   printf 'populated 1\nfrozen 0\n' > $S/$n/cgroup.events; echo $((600<<20)) > $S/$n/memory.current; : > $S/$n/memory.reclaim

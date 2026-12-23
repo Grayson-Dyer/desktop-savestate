@@ -95,7 +95,7 @@ json.dump({"version": 1, "saved_at": 5, "session_end": None, "asleep": None, "de
 PYEOF
 export FAKE_SCOPES_FILE=$T/scopes SAVESTATE_APP_SLICE=$S SAVESTATE_FREEZE_DELAY=0.5 SAVESTATE_DATA_DIR=$PWD/share SAVESTATE_LIBDIR=$PWD/lib
 export SAVESTATE_CLI=$PWD/bin/savestate FAKE_LOGIN_SETTLE=3
-python3 tests/daemon_wrap.py lib/desktop-savestate-daemon > "$T/log" 2>&1 & DM=$!
+python3 tests/daemon_wrap.py lib/savestate_daemon.py > "$T/log" 2>&1 & DM=$!
 ok_within 10 'said Doctor "a[\"remembering\"] == 1 and a[\"kwin_script\"] == \"current\""' "a service that starts later hears about the windows at once"
 ok 'said Doctor "a[\"clipboard\"] == \"on\""' "  and that you copy something, from now on"
 app back
