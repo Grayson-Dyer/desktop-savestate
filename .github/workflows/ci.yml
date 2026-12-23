@@ -6,7 +6,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q >/dev/null && sudo apt-get install -y -q python3-dbus python3-gi dbus-user-session systemd xvfb >/dev/null; sudo make install PREFIX=/usr >/dev/null; sudo loginctl enable-linger "$(id -un)"; google-chrome --version; mkdir /tmp/el; cd /tmp/el; npm init -y >/dev/null; npm install electron 2>&1 | tail -2; ls /tmp/el/node_modules/electron/dist | head -3; cat /tmp/el/node_modules/electron/dist/version
+      - run: sudo apt-get update -q >/dev/null && sudo apt-get install -y -q python3-dbus python3-gi dbus-user-session systemd xvfb >/dev/null; sudo make install PREFIX=/usr >/dev/null; sudo loginctl enable-linger "$(id -un)"; google-chrome --version; mkdir /tmp/el; cd /tmp/el; npm init -y >/dev/null; npm install electron 2>&1 | tail -2; node node_modules/electron/install.js; cat node_modules/electron/dist/version || true
       - run: XDG_RUNTIME_DIR=/run/user/$(id -u) ELECTRON=/tmp/el/node_modules/electron/dist/electron tests/real_systemd.sh
   plasma:
     runs-on: ubuntu-latest
